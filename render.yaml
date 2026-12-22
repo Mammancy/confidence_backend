@@ -4,7 +4,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn demo_main:app --host 0.0.0.0 --port $PORT --workers 1
+    startCommand: uvicorn staging_main:app --host 0.0.0.0 --port $PORT --workers 1
     healthCheckPath: /api/v1/health
     envVars:
       - key: ENVIRONMENT
@@ -14,6 +14,8 @@ services:
       - key: COLAB_RELAY_ENABLED
         value: "true"
       - key: COLAB_RELAY_TOKEN
+        sync: false
+      - key: STAGING_ACCESS_KEY
         sync: false
       - key: OPENAI_TIMEOUT_SECONDS
         value: "90"
