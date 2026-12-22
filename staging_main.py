@@ -17,7 +17,7 @@ os.environ.setdefault("JWT_SECRET_KEY", secrets.token_urlsafe(48))
 os.environ.setdefault("DATABASE_URL", "sqlite:///./confidence_staging.db")
 
 from app.main import app as backend_app  # noqa: E402
-from demo_main import synthetic_chat  # noqa: E402
+from synthetic_demo import synthetic_chat  # noqa: E402
 
 # Keep the existing authenticated synthetic smoke test available to the notebook.
 backend_app.add_api_route("/api/v1/colab-demo/chat/{sample}", synthetic_chat, methods=["POST"])
