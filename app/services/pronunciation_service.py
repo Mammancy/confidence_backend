@@ -16,6 +16,7 @@ from app.models.pronunciation import (
     PronunciationPracticeAttempt,
     PronunciationPracticeSession,
 )
+from app.services import audio_storage
 from app.schemas.pronunciation import (
     PronunciationAudioUploadCreate,
     PronunciationAudioUploadResponse,
@@ -130,12 +131,18 @@ class PronunciationService:
         if exercise is None:
             raise ValueError("Pronunciation exercise not found.")
 
-        score = self._score_attempt(payload.duration_ms, bool(payload.recorded_audio_url), exercise.difficulty)
+        audio_url = None
+        if payload.recorded_audio_url:
+            filename = audio_storage.filename_from_owned_url(payload.recorded_audio_url, user_id or practice_session.user_id or 0)
+            if not filename:
+                raise PermissionError("Recording does not belong to this user.")
+            audio_url = audio_storage.private_audio_url(filename)
+        score = self._score_attempt(payload.duration_ms, bool(audio_url), exercise.difficulty)
         attempt = PronunciationPracticeAttempt(
             practice_session_id=practice_session.id,
             exercise_id=exercise.id,
             user_id=practice_session.user_id,
-            recorded_audio_url=payload.recorded_audio_url,
+            recorded_audio_url=audio_url,
             display_name=payload.display_name,
             is_favorite=payload.is_favorite,
             duration_ms=payload.duration_ms,
@@ -245,7 +252,7 @@ class PronunciationService:
         audio_url = attempt.recorded_audio_url
         self.db.delete(attempt)
         self.db.commit()
-        self._delete_local_audio(audio_url)
+        self._delete_local_audio(audio_url, user_id)
 
     def save_audio_upload(
         self,
@@ -261,6 +268,8 @@ class PronunciationService:
                 detail="Unsupported audio format.",
             )
 
+        if len(payload.data_base64) > ((MAX_AUDIO_UPLOAD_BYTES + 2) // 3) * 4 + 256:
+            raise HTTPException(status_code=413, detail="Audio recording is too large.")
         try:
             audio_bytes = base64.b64decode(self._strip_data_url(payload.data_base64), validate=True)
         except (binascii.Error, ValueError) as exc:
@@ -280,7 +289,7 @@ class PronunciationService:
                 detail="Audio recording is too large.",
             )
 
-        upload_dir = Path(__file__).resolve().parents[1] / "static" / "uploads" / "pronunciation"
+        upload_dir = audio_storage.PRIVATE_DIR
         upload_dir.mkdir(parents=True, exist_ok=True)
         safe_stem = self._safe_filename_stem(payload.filename) or "recording"
         filename = f"user-{user_id}-{safe_stem}-{uuid4().hex}{extension}"
@@ -288,7 +297,7 @@ class PronunciationService:
         file_path.write_bytes(audio_bytes)
 
         return PronunciationAudioUploadResponse(
-            audio_url=f"/static/uploads/pronunciation/{filename}",
+            audio_url=audio_storage.private_audio_url(filename),
             content_type=content_type,
             size_bytes=len(audio_bytes),
             duration_ms=payload.duration_ms,
@@ -363,15 +372,11 @@ class PronunciationService:
         return re.sub(r"[^a-z0-9_-]+", "-", stem).strip("-")[:48]
 
     @staticmethod
-    def _delete_local_audio(audio_url: str | None) -> None:
-        if not audio_url or not audio_url.startswith("/static/uploads/pronunciation/"):
-            return
-        filename = Path(audio_url).name
-        file_path = Path(__file__).resolve().parents[1] / "static" / "uploads" / "pronunciation" / filename
-        try:
+    def _delete_local_audio(audio_url: str | None, user_id: int) -> None:
+        filename = audio_storage.filename_from_owned_url(audio_url or "", user_id)
+        file_path = audio_storage.owned_audio_path(filename, user_id) if filename else None
+        if file_path is not None:
             file_path.unlink(missing_ok=True)
-        except OSError:
-            return
 
     def _session_response(
         self,

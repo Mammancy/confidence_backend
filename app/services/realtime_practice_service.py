@@ -13,6 +13,7 @@ from app.models.practice_room import PracticeRoom
 from app.models.practice_room_message import PracticeRoomMessage
 from app.models.practice_session import PracticeSession
 from app.models.user import User
+from app.services.community_safety_service import require_community_contact
 from app.schemas.practice_room import (
     PracticeRoomMessageResponse,
     PracticeRoomMessagesResponse,
@@ -106,6 +107,7 @@ class PracticeRoomManager:
             raise ValueError("Practice session not found.")
         if user_id not in {session.requester_user_id, session.partner_user_id}:
             raise PermissionError("Only session participants can access this practice room.")
+        require_community_contact(self.db, session.requester_user_id, session.partner_user_id)
         return room, session
 
     def authorize_session(self, *, session_id: int, user_id: int) -> PracticeSession:
@@ -114,6 +116,7 @@ class PracticeRoomManager:
             raise ValueError("Practice session not found.")
         if user_id not in {session.requester_user_id, session.partner_user_id}:
             raise PermissionError("Only session participants can access this practice room.")
+        require_community_contact(self.db, session.requester_user_id, session.partner_user_id)
         return session
 
     def list_messages(self, *, session_id: int, user_id: int) -> PracticeRoomMessagesResponse:
@@ -172,7 +175,7 @@ connection_manager = PracticeRoomConnectionManager()
 def _display_name(user: User | None) -> str:
     if user is None:
         return "Confidence learner"
-    return user.full_name or user.email or f"Learner {user.id}"
+    return user.full_name or f"Learner {user.id}"
 
 
 def _initials(user: User | None) -> str:

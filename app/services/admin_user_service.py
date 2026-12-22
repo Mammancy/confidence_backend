@@ -115,7 +115,15 @@ class AdminUserService:
         user.password_hash = None
         user.password_reset_token_hash = None
         user.password_reset_expires_at = None
+        user.bio = None
+        user.learning_goal = None
+        user.country = None
+        user.state = None
+        user.public_profile_visible = False
+        user.memory_enabled = False
         user.is_active = False
+        from app.services.refresh_token_service import RefreshTokenService
+        RefreshTokenService(self.db).revoke_all_for_user(user_id, commit=False)
         self.db.commit()
         return AdminUserStatusResponse(
             success=True,
@@ -123,130 +131,12 @@ class AdminUserService:
             user=summary,
         )
 
-    def purge_user(self, user_id: int) -> None:
+    def purge_user(self, user_id: int) -> int:
         user = self._user_or_error(user_id)
-        if user.is_active:
-            raise PermissionError("Active users must be deleted before they can be purged.")
-        if not self._is_deleted_user(user):
+        if user.is_active or not self._is_deleted_user(user):
             raise PermissionError("Only deleted and anonymized users can be purged.")
-
-        conversation_ids = list(
-            self.db.scalars(select(Conversation.id).where(Conversation.user_id == user_id)).all()
-        )
-        message_ids = list(
-            self.db.scalars(select(Message.id).where(Message.user_id == user_id)).all()
-        )
-        if conversation_ids:
-            conversation_message_ids = list(
-                self.db.scalars(
-                    select(Message.id).where(Message.conversation_id.in_(conversation_ids))
-                ).all()
-            )
-            message_ids = list(set(message_ids + conversation_message_ids))
-
-        scenario_session_filters = [ConversationScenarioSession.user_id == user_id]
-        if conversation_ids:
-            scenario_session_filters.append(ConversationScenarioSession.conversation_id.in_(conversation_ids))
-        scenario_session_ids = list(
-            self.db.scalars(
-                select(ConversationScenarioSession.id).where(or_(*scenario_session_filters))
-            ).all()
-        )
-        placement_session_ids = list(
-            self.db.scalars(
-                select(PlacementAssessmentSession.id).where(
-                    PlacementAssessmentSession.user_id == user_id
-                )
-            ).all()
-        )
-        pronunciation_session_ids = list(
-            self.db.scalars(
-                select(PronunciationPracticeSession.id).where(
-                    PronunciationPracticeSession.user_id == user_id
-                )
-            ).all()
-        )
-        vocabulary_entry_filters = [VocabularyNotebookEntry.user_id == user_id]
-        if message_ids:
-            vocabulary_entry_filters.append(VocabularyNotebookEntry.source_message_id.in_(message_ids))
-        vocabulary_entry_ids = list(
-            self.db.scalars(
-                select(VocabularyNotebookEntry.id).where(or_(*vocabulary_entry_filters))
-            ).all()
-        )
-        vocabulary_review_session_ids = list(
-            self.db.scalars(
-                select(VocabularyReviewSession.id).where(
-                    VocabularyReviewSession.user_id == user_id
-                )
-            ).all()
-        )
-
-        if scenario_session_ids or message_ids:
-            turn_filters = []
-            if scenario_session_ids:
-                turn_filters.append(ConversationScenarioTurn.scenario_session_id.in_(scenario_session_ids))
-            if message_ids:
-                turn_filters.extend(
-                    [
-                        ConversationScenarioTurn.user_message_id.in_(message_ids),
-                        ConversationScenarioTurn.assistant_message_id.in_(message_ids),
-                    ]
-                )
-            self.db.execute(delete(ConversationScenarioTurn).where(or_(*turn_filters)))
-
-        if vocabulary_review_session_ids:
-            self.db.execute(
-                delete(VocabularyReviewSessionItem).where(
-                    VocabularyReviewSessionItem.review_session_id.in_(vocabulary_review_session_ids)
-                )
-            )
-        if vocabulary_entry_ids:
-            self.db.execute(
-                delete(VocabularyReviewSessionItem).where(
-                    VocabularyReviewSessionItem.entry_id.in_(vocabulary_entry_ids)
-                )
-            )
-
-        if placement_session_ids:
-            self.db.execute(
-                delete(PlacementAssessmentAnswer).where(
-                    PlacementAssessmentAnswer.assessment_session_id.in_(placement_session_ids)
-                )
-            )
-        if pronunciation_session_ids:
-            self.db.execute(
-                delete(PronunciationPracticeAttempt).where(
-                    PronunciationPracticeAttempt.practice_session_id.in_(pronunciation_session_ids)
-                )
-            )
-
-        self._delete_optional_emotional_rows(
-            user_id=user_id,
-            conversation_ids=conversation_ids,
-            message_ids=message_ids,
-        )
-        self.db.execute(delete(RefreshToken).where(RefreshToken.user_id == user_id))
-        self.db.execute(delete(AchievementAward).where(AchievementAward.user_id == user_id))
-        self.db.execute(delete(LearningIssue).where(LearningIssue.user_id == user_id))
-        self.db.execute(delete(SpeakingChallengeCompletion).where(SpeakingChallengeCompletion.user_id == user_id))
-        self.db.execute(delete(PronunciationPracticeAttempt).where(PronunciationPracticeAttempt.user_id == user_id))
-        self.db.execute(delete(PronunciationPracticeSession).where(PronunciationPracticeSession.user_id == user_id))
-        self.db.execute(delete(VocabularyReviewSession).where(VocabularyReviewSession.user_id == user_id))
-        if vocabulary_entry_ids:
-            self.db.execute(delete(VocabularyNotebookEntry).where(VocabularyNotebookEntry.id.in_(vocabulary_entry_ids)))
-        self.db.execute(delete(PlacementAssessmentSession).where(PlacementAssessmentSession.user_id == user_id))
-        if scenario_session_ids:
-            self.db.execute(delete(ConversationScenarioSession).where(ConversationScenarioSession.id.in_(scenario_session_ids)))
-        self.db.execute(delete(Memory).where(Memory.user_id == user_id))
-        self.db.execute(delete(MemorySummary).where(MemorySummary.user_id == user_id))
-        if message_ids:
-            self.db.execute(delete(Message).where(Message.id.in_(message_ids)))
-        if conversation_ids:
-            self.db.execute(delete(Conversation).where(Conversation.id.in_(conversation_ids)))
-
-        self.db.delete(user)
-        self.db.commit()
+        from app.services.privacy_service import erase_account
+        return erase_account(self.db, user_id)
 
     def create_admin(self, payload: AdminCreateRequest) -> AdminUserStatusResponse:
         user = AuthService(self.db).create_user(payload, role="admin")

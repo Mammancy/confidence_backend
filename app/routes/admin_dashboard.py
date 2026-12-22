@@ -1,3 +1,5 @@
+import hmac
+import os
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -14,7 +16,9 @@ from app.models.user import User
 from app.schemas.user import SignInRequest
 from app.services.admin_audit_service import AdminAuditService
 from app.services.auth_service import AuthService
-from app.services.token_service import TokenService
+from app.services.rate_limit_service import consume, ip_limit
+from app.services.token_service import TokenService, TokenError
+from app.services.refresh_token_service import RefreshTokenService
 
 template_dir = Path(__file__).resolve().parents[1] / "templates"
 template_env = Environment(
@@ -43,6 +47,8 @@ def admin_login_form(request: Request, db: Session = Depends(get_db)) -> HTMLRes
 def admin_setup_form(request: Request, db: Session = Depends(get_db)) -> HTMLResponse | RedirectResponse:
     if AuthService(db).admin_exists():
         return RedirectResponse(url="/admin/login", status_code=status.HTTP_303_SEE_OTHER)
+    if not _setup_token_configured():
+        raise HTTPException(status_code=404, detail="Admin setup is disabled.")
     return templates.TemplateResponse(
         request,
         "admin/setup.html",
@@ -50,7 +56,7 @@ def admin_setup_form(request: Request, db: Session = Depends(get_db)) -> HTMLRes
     )
 
 
-@router.post("/admin/setup", include_in_schema=False, response_model=None)
+@router.post("/admin/setup", include_in_schema=False, response_model=None, dependencies=[Depends(ip_limit("admin-setup", 10, 60))])
 async def admin_setup(request: Request, db: Session = Depends(get_db)) -> RedirectResponse | HTMLResponse:
     auth_service = AuthService(db)
     if auth_service.admin_exists():
@@ -58,6 +64,10 @@ async def admin_setup(request: Request, db: Session = Depends(get_db)) -> Redire
 
     body = (await request.body()).decode("utf-8")
     fields = parse_qs(body)
+    supplied_token = (fields.get("setup_token") or [""])[0]
+    expected_token = os.getenv("ADMIN_SETUP_TOKEN", "")
+    if len(expected_token) < 32 or not hmac.compare_digest(supplied_token.encode("utf-8"), expected_token.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Admin setup is unavailable or unauthorized.")
     try:
         user = auth_service.create_first_admin(_signup_from_fields(fields))
     except HTTPException as exc:
@@ -69,7 +79,7 @@ async def admin_setup(request: Request, db: Session = Depends(get_db)) -> Redire
             status_code=exc.status_code,
         )
 
-    tokens = TokenService.issue_pair(user)
+    tokens = RefreshTokenService(db).issue_pair(user)
     csrf_token = new_csrf_token()
     response = RedirectResponse(url="/admin/dashboard", status_code=status.HTTP_303_SEE_OTHER)
     _set_admin_cookies(request, response, access_token=tokens.access_token, csrf_token=csrf_token, max_age=tokens.expires_in)
@@ -77,12 +87,13 @@ async def admin_setup(request: Request, db: Session = Depends(get_db)) -> Redire
     return response
 
 
-@router.post("/admin/login", include_in_schema=False, response_model=None)
+@router.post("/admin/login", include_in_schema=False, response_model=None, dependencies=[Depends(ip_limit("admin-login", 15, 60))])
 async def admin_login(request: Request, db: Session = Depends(get_db)) -> RedirectResponse | HTMLResponse:
     body = (await request.body()).decode("utf-8")
     fields = parse_qs(body)
     email = (fields.get("email") or [""])[0]
     password = (fields.get("password") or [""])[0]
+    consume(db, scope="admin-login-account", identity="email:" + email.strip().lower(), limit=10, window=900)
 
     try:
         user = AuthService(db).sign_in(SignInRequest(email=email, password=password))
@@ -99,7 +110,7 @@ async def admin_login(request: Request, db: Session = Depends(get_db)) -> Redire
         )
         return _login_response(request, error="Admin access required.", status_code=status.HTTP_403_FORBIDDEN)
 
-    tokens = TokenService.issue_pair(user)
+    tokens = RefreshTokenService(db).issue_pair(user)
     csrf_token = new_csrf_token()
     response = RedirectResponse(url="/admin/dashboard", status_code=status.HTTP_303_SEE_OTHER)
     _set_admin_cookies(request, response, access_token=tokens.access_token, csrf_token=csrf_token, max_age=tokens.expires_in)
@@ -113,12 +124,73 @@ async def admin_logout(
     current_admin: User = Depends(get_admin_user),
     db: Session = Depends(get_db),
 ) -> RedirectResponse:
+    token = request.cookies.get(ADMIN_ACCESS_COOKIE)
+    authorization = request.headers.get("authorization", "")
+    if authorization.lower().startswith("bearer "):
+        token = authorization.split(" ", 1)[1].strip()
+    try:
+        claims = TokenService.decode_access_claims(token or "")
+        RefreshTokenService(db).revoke_session(claims.get("sid"), current_admin.id)
+    except TokenError:
+        raise HTTPException(status_code=401, detail="Session is no longer active.") from None
     AdminAuditService(db).log(admin_user=current_admin, action="admin_logout", request=request)
     response = RedirectResponse(url="/admin/login", status_code=status.HTTP_303_SEE_OTHER)
     secure = _admin_cookie_secure(request)
     response.delete_cookie(ADMIN_ACCESS_COOKIE, secure=secure, samesite="lax")
     response.delete_cookie(ADMIN_CSRF_COOKIE, secure=secure, samesite="lax")
     return response
+
+
+@router.get("/admin/moderation", response_class=HTMLResponse, include_in_schema=False)
+def admin_moderation(request: Request, current_admin: User = Depends(get_admin_user),
+                     db: Session = Depends(get_db)) -> HTMLResponse:
+    from sqlalchemy import select
+    from app.models.arena import ArenaEntry
+    from app.models.community_safety import CommunityReport
+    reports = db.scalars(select(CommunityReport).where(CommunityReport.status == "open")
+                         .order_by(CommunityReport.id).limit(100)).all()
+    entries = db.scalars(select(ArenaEntry).where(ArenaEntry.status == "pending")
+                         .order_by(ArenaEntry.id).limit(100)).all()
+    return _admin_template(request, "admin/moderation.html", current_admin, reports=reports, entries=entries)
+
+
+async def _moderation_fields(request: Request) -> dict:
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > 4096:
+            raise HTTPException(status_code=413, detail="Form is too large.")
+    try:
+        fields = parse_qs(body.decode("utf-8"), max_num_fields=10)
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="Invalid form.") from None
+    supplied = (fields.get("csrf") or [""])[0]
+    expected = request.cookies.get(ADMIN_CSRF_COOKIE, "")
+    if not expected or not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
+        raise HTTPException(status_code=403, detail="Invalid admin CSRF token.")
+    return {"status": (fields.get("status") or [""])[0]}
+
+
+@router.post("/admin/moderation/report/{report_id}", include_in_schema=False)
+async def moderate_report(report_id: int, request: Request, current_admin: User = Depends(get_admin_user),
+                          db: Session = Depends(get_db)) -> RedirectResponse:
+    from app.routes.community_safety import ReportStatus, review_report
+    fields = await _moderation_fields(request)
+    if fields["status"] not in {"resolved", "dismissed"}:
+        raise HTTPException(status_code=422, detail="Invalid status.")
+    review_report(report_id, ReportStatus(**fields), request, admin=current_admin, csrf=None, db=db)
+    return RedirectResponse("/admin/moderation", status_code=303)
+
+
+@router.post("/admin/moderation/entry/{entry_id}", include_in_schema=False)
+async def moderate_entry(entry_id: int, request: Request, current_admin: User = Depends(get_admin_user),
+                         db: Session = Depends(get_db)) -> RedirectResponse:
+    from app.routes.arena import Review, review
+    fields = await _moderation_fields(request)
+    if fields["status"] not in {"approved", "rejected"}:
+        raise HTTPException(status_code=422, detail="Invalid status.")
+    review(entry_id, Review(**fields), request, admin=current_admin, csrf=None, db=db)
+    return RedirectResponse("/admin/moderation", status_code=303)
 
 
 @router.get("/admin/dashboard", response_class=HTMLResponse, include_in_schema=False)
@@ -243,6 +315,10 @@ def _admin_cookie_secure(request: Request) -> bool:
         return True
     forwarded = request.headers.get("forwarded", "").lower()
     return "proto=https" in forwarded
+
+
+def _setup_token_configured() -> bool:
+    return len(os.getenv("ADMIN_SETUP_TOKEN", "")) >= 32
 
 
 def _signup_from_fields(fields: dict[str, list[str]]):

@@ -1,9 +1,11 @@
-﻿import os
+import os
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
+from sqlalchemy.engine import make_url
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = PROJECT_ROOT / ".env"
@@ -31,6 +33,52 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.lower() == "true"
 
 
+def _first_configured_env(*names: str) -> str | None:
+    for name in names:
+        value = os.getenv(name)
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+def _configured_ai_api_key() -> str | None:
+    # AI_API_KEY is the provider-neutral choice; provider-specific aliases ease migration.
+    return _first_configured_env(
+        "AI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENAI_API_KEY",
+    )
+
+
+def _configured_ai_base_url() -> str | None:
+    explicit_url = _first_configured_env("AI_BASE_URL", "GROQ_BASE_URL", "OPENROUTER_BASE_URL")
+    if explicit_url:
+        return explicit_url.rstrip("/")
+    if _first_configured_env("GROQ_API_KEY", "GROQ_MODEL"):
+        return "https://api.groq.com/openai/v1"
+    if _first_configured_env("OPENROUTER_API_KEY", "OPENROUTER_MODEL"):
+        return "https://openrouter.ai/api/v1"
+    return None
+
+
+def _configured_ai_model() -> str:
+    model = _first_configured_env("AI_MODEL", "GROQ_MODEL", "OPENROUTER_MODEL")
+    if model:
+        return model
+    base_url = _configured_ai_base_url() or ""
+    if urlsplit(base_url).hostname == "api.groq.com":
+        return "openai/gpt-oss-20b"
+    return _first_configured_env("OPENAI_MODEL") or "gpt-4.1-mini"
+
+
+def _env_cors_origins() -> list[str]:
+    raw = os.getenv("CORS_ORIGINS")
+    if raw is None:
+        raw = "http://localhost:3000,http://127.0.0.1:3000"
+    return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+
+
 DEFAULT_JWT_SECRET_KEY = "change-this-development-jwt-secret"
 WEAK_JWT_SECRET_VALUES = {
     DEFAULT_JWT_SECRET_KEY,
@@ -52,10 +100,29 @@ class Settings(BaseModel):
     log_level: str = Field(default=os.getenv("LOG_LEVEL", "INFO"))
     api_v1_prefix: str = Field(default=os.getenv("API_V1_PREFIX", "/api/v1"))
     database_url: str = Field(default=os.getenv("DATABASE_URL", "sqlite:///./chazy.db"))
-    openai_api_key: str | None = Field(default=os.getenv("OPENAI_API_KEY"))
-    openai_model: str = Field(default=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"))
-    openai_timeout_seconds: float = Field(default=_env_float("OPENAI_TIMEOUT_SECONDS", 30.0))
-    openai_max_retries: int = Field(default=_env_int("OPENAI_MAX_RETRIES", 2))
+    colab_relay_enabled: bool = Field(default_factory=lambda: _env_bool("COLAB_RELAY_ENABLED", False))
+    colab_relay_token: str | None = Field(default_factory=lambda: os.getenv("COLAB_RELAY_TOKEN"))
+    # Keep one provider-neutral contract while accepting provider-specific aliases.
+    openai_api_key: str | None = Field(default_factory=_configured_ai_api_key)
+    openai_model: str = Field(default_factory=_configured_ai_model)
+    ai_base_url: str | None = Field(default_factory=_configured_ai_base_url)
+    ai_site_url: str | None = Field(default=os.getenv("AI_SITE_URL") or None)
+    ai_app_name: str = Field(default=os.getenv("AI_APP_NAME", "Chazy"))
+    play_package_name: str = Field(default_factory=lambda: os.getenv("PLAY_PACKAGE_NAME", ""))
+    play_premium_product_id: str = Field(default_factory=lambda: os.getenv("PLAY_PREMIUM_PRODUCT_ID", ""))
+    play_account_binding_key: str = Field(default_factory=lambda: os.getenv("PLAY_ACCOUNT_BINDING_KEY", ""))
+    play_token_encryption_key: str = Field(default_factory=lambda: os.getenv("PLAY_TOKEN_ENCRYPTION_KEY", ""))
+    play_push_audience: str = Field(default_factory=lambda: os.getenv("PLAY_PUSH_AUDIENCE", ""))
+    play_push_service_account: str = Field(default_factory=lambda: os.getenv("PLAY_PUSH_SERVICE_ACCOUNT", ""))
+    play_allow_test_purchases: bool = Field(default_factory=lambda: _env_bool("PLAY_ALLOW_TEST_PURCHASES", False))
+    ai_free_daily_requests: int = Field(default_factory=lambda: _env_int("AI_FREE_DAILY_REQUESTS", 50))
+    ai_free_daily_tokens: int = Field(default_factory=lambda: _env_int("AI_FREE_DAILY_TOKENS", 100000))
+    ai_free_concurrency: int = Field(default_factory=lambda: _env_int("AI_FREE_CONCURRENCY", 2))
+    ai_premium_daily_requests: int = Field(default_factory=lambda: _env_int("AI_PREMIUM_DAILY_REQUESTS", 500))
+    ai_premium_daily_tokens: int = Field(default_factory=lambda: _env_int("AI_PREMIUM_DAILY_TOKENS", 1000000))
+    ai_premium_concurrency: int = Field(default_factory=lambda: _env_int("AI_PREMIUM_CONCURRENCY", 4))
+    openai_timeout_seconds: float = Field(default=_env_float("OPENAI_TIMEOUT_SECONDS", 15.0))
+    openai_max_retries: int = Field(default=_env_int("OPENAI_MAX_RETRIES", 1))
     openai_retry_base_delay_seconds: float = Field(default=_env_float("OPENAI_RETRY_BASE_DELAY_SECONDS", 0.5))
     openai_startup_client_check: bool = Field(default_factory=lambda: _env_bool("OPENAI_STARTUP_CLIENT_CHECK", False))
     smtp_host: str | None = Field(default_factory=lambda: os.getenv("SMTP_HOST"))
@@ -78,13 +145,7 @@ class Settings(BaseModel):
             if email.strip()
         ]
     )
-    cors_origins: list[str] = Field(
-        default_factory=lambda: [
-            origin.strip()
-            for origin in os.getenv("CORS_ORIGINS", "*").split(",")
-            if origin.strip()
-        ]
-    )
+    cors_origins: list[str] = Field(default_factory=_env_cors_origins)
 
 
 @lru_cache
@@ -118,4 +179,38 @@ def validate_production_jwt_secret(settings: Settings | None = None) -> None:
         )
 
 
+def validate_production_database_url(settings: Settings | None = None) -> None:
+    active_settings = settings or get_settings()
+    if active_settings.environment.strip().lower() not in {"production", "prod"}:
+        return
+
+    try:
+        database_url = make_url(active_settings.database_url)
+    except Exception as exc:
+        raise RuntimeError("Production requires DATABASE_URL to be a valid PostgreSQL connection URL.") from exc
+
+    if database_url.get_backend_name() not in {"postgres", "postgresql"}:
+        raise RuntimeError("Production requires a durable PostgreSQL DATABASE_URL; SQLite is for local development only.")
+    if not database_url.host or not database_url.database:
+        raise RuntimeError("Production DATABASE_URL must include a PostgreSQL host and database name.")
+    driver = database_url.drivername.partition("+")[2]
+    if driver not in {"", "psycopg"}:
+        raise RuntimeError("Production PostgreSQL URLs must use the psycopg driver or an unqualified PostgreSQL URL.")
+
+
+def validate_production_cors_origins(settings: Settings | None = None) -> None:
+    active_settings = settings or get_settings()
+    if active_settings.environment.strip().lower() not in {"production", "prod"}:
+        return
+
+    origins = active_settings.cors_origins
+    if not origins or "*" in origins:
+        raise RuntimeError("Production requires explicit trusted HTTPS origins in CORS_ORIGINS; wildcard origins are not allowed.")
+
+    for origin in origins:
+        parsed = urlsplit(origin)
+        if "*" in origin or parsed.username or parsed.password:
+            raise RuntimeError("Production CORS_ORIGINS entries must be exact trusted origins without wildcards or user information.")
+        if parsed.scheme != "https" or not parsed.netloc or parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
+            raise RuntimeError("Production CORS_ORIGINS entries must be exact HTTPS origins without paths or query strings.")
 

@@ -1,4 +1,4 @@
-﻿from datetime import datetime
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -45,11 +45,22 @@ class GuidedLearningSessionResponse(BaseModel):
     learning_milestone: str = ""
 
 
+class BrainUnlockMetadataResponse(BaseModel):
+    """Optional assistance progress for clients; levels describe help used, not proficiency."""
+
+    level: int = Field(default=0, ge=0, le=3)
+    active: bool = False
+    transition: Literal["none", "started", "advanced", "continued", "declined", "resumed"] = "none"
+
+
 class ChatResponse(BaseModel):
     session_id: str
     user_id: int
     conversation_id: int
     status: str
+    response_source: str
+    fallback_used: bool
+    model: str
     practice_mode: str
     response_length_preference: str
     user_message: str
@@ -71,6 +82,7 @@ class ChatResponse(BaseModel):
     mistake_summary: str
     guided_session: GuidedLearningSessionResponse
     coaching_context: dict[str, Any]
+    brain_unlock: BrainUnlockMetadataResponse | None = None
     request_id: str | None = None
     created_at: datetime
 

@@ -12,6 +12,7 @@ from app.schemas.conversation_scenario import (
     ScenarioTurnResponse,
 )
 from app.services.conversation_scenario_service import ConversationScenarioService
+from app.services.rate_limit_service import user_limit
 
 router = APIRouter(prefix="/conversation-scenarios", tags=["conversation-scenarios"])
 
@@ -24,7 +25,7 @@ async def list_conversation_scenarios(
     return ConversationScenarioService(db).list_scenarios()
 
 
-@router.post("/sessions", response_model=ScenarioSessionResponse)
+@router.post("/sessions", response_model=ScenarioSessionResponse, dependencies=[Depends(user_limit("scenario-create", 30, 3600))])
 async def start_conversation_scenario(
     payload: ScenarioSessionCreate,
     current_user: User = Depends(get_current_user),
@@ -39,7 +40,7 @@ async def start_conversation_scenario(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/sessions/{scenario_session_id}/turns", response_model=ScenarioTurnResponse)
+@router.post("/sessions/{scenario_session_id}/turns", response_model=ScenarioTurnResponse, dependencies=[Depends(user_limit("scenario-turn", 60, 60))])
 async def continue_conversation_scenario(
     scenario_session_id: int,
     payload: ScenarioTurnRequest,
@@ -47,8 +48,16 @@ async def continue_conversation_scenario(
     db: Session = Depends(get_db),
 ) -> ScenarioTurnResponse:
     try:
-        return ConversationScenarioService(db).respond(scenario_session_id, payload, user_id=current_user.id)
+        return ConversationScenarioService(db).respond(
+            scenario_session_id,
+            payload,
+            user_id=current_user.id,
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Could not create the scenario response.") from exc

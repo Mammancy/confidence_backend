@@ -29,13 +29,13 @@ class TokenService:
     algorithm = "HS256"
 
     @classmethod
-    def issue_pair(cls, user: User) -> TokenPair:
+    def issue_pair(cls, user: User, *, session_id: str) -> TokenPair:
         settings = get_settings()
         access_ttl = settings.jwt_access_token_minutes * 60
         refresh_ttl = settings.jwt_refresh_token_days * 24 * 60 * 60
         return TokenPair(
-            access_token=cls._encode(user=user, token_type="access", ttl_seconds=access_ttl),
-            refresh_token=cls._encode(user=user, token_type="refresh", ttl_seconds=refresh_ttl),
+            access_token=cls._encode(user=user, token_type="access", ttl_seconds=access_ttl, session_id=session_id),
+            refresh_token=cls._encode(user=user, token_type="refresh", ttl_seconds=refresh_ttl, session_id=session_id),
             token_type="bearer",
             expires_in=access_ttl,
         )
@@ -57,7 +57,7 @@ class TokenService:
         return cls._decode_payload(token, expected_type="refresh")
 
     @classmethod
-    def _encode(cls, *, user: User, token_type: str, ttl_seconds: int) -> str:
+    def _encode(cls, *, user: User, token_type: str, ttl_seconds: int, session_id: str) -> str:
         settings = get_settings()
         now = int(time.time())
         header = {"alg": cls.algorithm, "typ": "JWT"}
@@ -68,6 +68,7 @@ class TokenService:
             "iat": now,
             "exp": now + ttl_seconds,
             "jti": secrets.token_urlsafe(18),
+            "sid": session_id,
             "email": user.email,
             "role": user.role,
         }
@@ -95,7 +96,7 @@ class TokenService:
             raise TokenError("Invalid token issuer.")
         if payload.get("typ") != expected_type:
             raise TokenError("Invalid token type.")
-        if int(payload.get("exp", 0)) < int(time.time()):
+        if int(payload.get("exp", 0)) <= int(time.time()):
             raise TokenError("Token expired.")
 
         try:

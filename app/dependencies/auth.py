@@ -4,7 +4,8 @@ from sqlalchemy.orm import Session
 
 from app.database.session import get_db
 from app.models.user import User
-from app.services.token_service import TokenError, TokenService
+from app.services.token_service import TokenError
+from app.services.access_session_service import resolve_access_user_id
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -16,7 +17,7 @@ def get_current_user(
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthenticated()
     try:
-        user_id = TokenService.decode_access_token(credentials.credentials)
+        user_id = resolve_access_user_id(credentials.credentials, db)
     except TokenError as exc:
         raise _unauthenticated() from exc
 

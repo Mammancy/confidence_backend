@@ -17,6 +17,10 @@ from app.services.partner_review_service import PartnerReviewService
 from app.services.realtime_practice_service import PracticeRoomManager
 from app.services.practice_room_service import PracticeRoomService
 from app.services.practice_session_service import PracticeSessionService
+from app.services.rate_limit_service import user_limit
+from pydantic import BaseModel, Field
+from app.models.practice_room import PracticeRoom
+from sqlalchemy import select
 
 router = APIRouter(prefix="/practice-sessions", tags=["practice-sessions"])
 
@@ -71,6 +75,26 @@ async def get_practice_room(
 ) -> PracticeRoomResponse:
     try:
         return PracticeRoomService(db).get_room(session_id=session_id, user_id=current_user.id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise _practice_value_error(exc) from exc
+
+
+class PracticeMessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/{session_id}/messages", dependencies=[Depends(user_limit("practice-message", 60, 60))])
+def send_practice_message(session_id: int, payload: PracticeMessageCreate,
+                          current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    manager = PracticeRoomManager(db)
+    try:
+        manager.authorize_session(session_id=session_id, user_id=current_user.id)
+        room = db.scalar(select(PracticeRoom).where(PracticeRoom.session_id == session_id))
+        if room is None or room.status != "active":
+            raise ValueError("Start the practice room before sending messages.")
+        return manager.persist_message(room=room, sender=current_user, content=payload.content)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:

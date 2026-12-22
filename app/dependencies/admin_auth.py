@@ -9,7 +9,8 @@ from sqlalchemy.orm import Session
 from app.database.session import get_db
 from app.dependencies.auth import bearer_scheme
 from app.models.user import User
-from app.services.token_service import TokenError, TokenService
+from app.services.token_service import TokenError
+from app.services.access_session_service import resolve_access_user_id
 
 ADMIN_ACCESS_COOKIE = "chazy_admin_access"
 ADMIN_CSRF_COOKIE = "chazy_admin_csrf"
@@ -21,6 +22,7 @@ def new_csrf_token() -> str:
 
 
 def get_admin_user(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
     admin_access_token: str | None = Cookie(default=None, alias=ADMIN_ACCESS_COOKIE),
     db: Session = Depends(get_db),
@@ -29,7 +31,7 @@ def get_admin_user(
     if not token:
         raise _unauthenticated()
     try:
-        user_id = TokenService.decode_access_token(token)
+        user_id = resolve_access_user_id(token, db)
     except TokenError as exc:
         raise _unauthenticated() from exc
 
@@ -38,6 +40,8 @@ def get_admin_user(
         raise _unauthenticated()
     if user.role != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin access required.")
+    from app.services.rate_limit_service import consume
+    consume(db, scope="admin-access", identity="user:" + str(user.id), limit=120, window=60)
     return user
 
 

@@ -1,4 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from app.services.audio_storage import owned_audio_path
+from app.services.rate_limit_service import user_limit
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
@@ -19,6 +22,16 @@ from app.services.pronunciation_service import PronunciationService
 from app.schemas.user import BasicResponse
 
 router = APIRouter(prefix="/pronunciation", tags=["pronunciation"])
+legacy_audio_router = APIRouter(tags=["pronunciation"])
+
+@router.get("/audio/{filename}", response_class=FileResponse)
+@legacy_audio_router.get("/static/uploads/pronunciation/{filename}", include_in_schema=False, response_class=FileResponse)
+def get_private_audio(filename: str, current_user: User = Depends(get_current_user)) -> FileResponse:
+    path = owned_audio_path(filename, current_user.id)
+    if path is None:
+        raise HTTPException(status_code=404, detail="Recording not found.")
+    return FileResponse(path, headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+
 
 
 @router.get("/words", response_model=list[PronunciationExerciseResponse])
@@ -61,7 +74,7 @@ async def record_pronunciation_attempt(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.post("/audio-uploads", response_model=PronunciationAudioUploadResponse)
+@router.post("/audio-uploads", response_model=PronunciationAudioUploadResponse, dependencies=[Depends(user_limit("audio-upload", 5, 60))])
 async def upload_pronunciation_audio(
     payload: PronunciationAudioUploadCreate,
     current_user: User = Depends(get_current_user),

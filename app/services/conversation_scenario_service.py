@@ -116,7 +116,7 @@ class ConversationScenarioService:
     def list_scenarios(self) -> ConversationScenarioListResponse:
         return ConversationScenarioListResponse(scenarios=[self._template_response(template) for template in SCENARIOS])
 
-    def start_session(self, payload: ScenarioSessionCreate) -> ScenarioSessionResponse:
+    def start_session(self, payload: ScenarioSessionCreate, *, extra_context: dict | None = None) -> ScenarioSessionResponse:
         template = self._template(payload.scenario_key)
         difficulty = payload.difficulty or self.adapt_difficulty(session_id=payload.session_id, user_id=payload.user_id)
         scenario_session = ConversationScenarioSession(
@@ -133,6 +133,7 @@ class ConversationScenarioService:
                 "user_role": template.user_role,
                 "goals": template.goals,
                 "useful_phrases": template.useful_phrases,
+                **(extra_context or {}),
             },
         )
         self.db.add(scenario_session)
@@ -145,16 +146,25 @@ class ConversationScenarioService:
         scenario_session_id: int,
         payload: ScenarioTurnRequest,
         user_id: int | None = None,
+        assistant_reply: str | None = None,
     ) -> ScenarioTurnResponse:
         scenario_session = self.db.get(ConversationScenarioSession, scenario_session_id)
         if scenario_session is None:
             raise ValueError("Conversation scenario session not found.")
         if user_id is not None and scenario_session.user_id != user_id:
             raise PermissionError("Not authorized for this conversation scenario session.")
+        if (scenario_session.scenario_context or {}).get("tomorrow"):
+            from app.services.entitlement_service import EntitlementService
+            from fastapi import HTTPException
+            if user_id is None:
+                raise HTTPException(status_code=403, detail="Premium access required.")
+            EntitlementService(self.db).require_feature(user_id, "tomorrow_simulator")
+        if scenario_session.status != "active":
+            raise ValueError("Conversation scenario session is already completed.")
         template = self._template(scenario_session.scenario_key)
         step_number = scenario_session.current_step + 1
         feedback = self._feedback(payload.message, scenario_session.difficulty)
-        assistant_reply = self._assistant_reply(template, scenario_session, payload.message, step_number)
+        assistant_reply = assistant_reply or self._assistant_reply(template, scenario_session, payload.message, step_number)
 
         scenario_session.current_step = step_number
         completed = scenario_session.current_step >= scenario_session.target_steps
@@ -191,6 +201,7 @@ class ConversationScenarioService:
         query = select(ConversationScenarioSession).where(
             ConversationScenarioSession.session_id == session_id,
             ConversationScenarioSession.status == "active",
+            ConversationScenarioSession.scenario_context["tomorrow"]["title"].as_string().is_(None),
         )
         if user_id is not None:
             query = query.where(
@@ -210,6 +221,7 @@ class ConversationScenarioService:
         message: str,
         user_message_id: int | None = None,
         assistant_message_id: int | None = None,
+        assistant_reply: str | None = None,
     ) -> ScenarioTurnResponse:
         scenario_session = self.active_session(session_id=session_id, user_id=user_id)
         if scenario_session is None:
@@ -232,6 +244,7 @@ class ConversationScenarioService:
                 assistant_message_id=assistant_message_id,
             ),
             user_id=user_id,
+            assistant_reply=assistant_reply,
         )
 
     def adapt_difficulty(self, *, session_id: str, user_id: int | None = None) -> str:

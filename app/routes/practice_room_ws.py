@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.database.session import get_db
 from app.models.user import User
 from app.services.realtime_practice_service import PracticeRoomManager, connection_manager
-from app.services.token_service import TokenError, TokenService
+from app.services.token_service import TokenError
+from app.services.access_session_service import resolve_access_user_id, receive_authorized_text
 
 router = APIRouter(tags=["practice-room-websocket"])
 
@@ -23,7 +24,7 @@ async def practice_room_websocket(websocket: WebSocket, room_id: int, db: Sessio
     user: User | None = None
     try:
         try:
-            user_id = TokenService.decode_access_token(token)
+            user_id = resolve_access_user_id(token, db)
         except TokenError:
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
@@ -45,7 +46,12 @@ async def practice_room_websocket(websocket: WebSocket, room_id: int, db: Sessio
 
         await connection_manager.connect(room_id=room.id, user=user, websocket=websocket)
         while True:
-            raw_payload = await websocket.receive_text()
+            try:
+                raw_payload = await receive_authorized_text(websocket, token, db)
+                room_manager.authorize_room(room_id=room_id, user_id=user.id)
+            except (TokenError, PermissionError, ValueError):
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
             try:
                 payload = json.loads(raw_payload)
             except json.JSONDecodeError:

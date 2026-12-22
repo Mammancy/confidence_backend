@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models.practice_room import PracticeRoom
 from app.models.practice_session import PracticeSession
+from app.services.community_safety_service import require_community_contact
 from app.schemas.practice_room import PracticeRoomResponse, PracticeTopicResponse
 
 
@@ -90,6 +91,7 @@ class PracticeRoomService:
             raise ValueError("Practice session not found.")
         if user_id not in {session.requester_user_id, session.partner_user_id}:
             raise PermissionError("Only session participants can access this practice room.")
+        require_community_contact(self.db, session.requester_user_id, session.partner_user_id)
         return session
 
     def _room_for_session(self, session_id: int) -> PracticeRoom | None:

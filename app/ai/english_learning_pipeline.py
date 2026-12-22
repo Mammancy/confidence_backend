@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
@@ -44,7 +44,7 @@ class EnglishLearningPipeline:
         " i do not": " I do not",
     }
 
-    def analyze(self, message: str) -> GrammarAnalysis:
+    def analyze(self, message: str, *, include_surface_fixes: bool = False) -> GrammarAnalysis:
         original = message.strip()
         normalized = " ".join(original.split())
         mistakes: list[str] = []
@@ -58,16 +58,19 @@ class EnglishLearningPipeline:
             )
 
         corrected = normalized
-        if corrected and corrected[0].islower():
+        # Chat and voice input are conversational: punctuation, capitalization,
+        # fragments, and ASR formatting are not treated as grammar mistakes.
+        if include_surface_fixes and corrected and corrected[0].islower():
             corrected = corrected[0].upper() + corrected[1:]
             mistakes.append("capitalization")
 
-        corrected = self._replace_words(corrected, mistakes)
-        corrected = self._replace_phrases(corrected, mistakes)
+        if include_surface_fixes:
+            corrected = self._replace_words(corrected, mistakes)
+            corrected = self._replace_phrases(corrected, mistakes)
         corrected = self._fix_simple_agreement(corrected, mistakes)
-        corrected = self._fix_spacing(corrected)
+        corrected = self._fix_common_irregular_past(corrected, mistakes)
 
-        if corrected and corrected[-1] not in ".!?":
+        if include_surface_fixes and corrected and corrected[-1] not in ".!?":
             corrected += "."
             mistakes.append("punctuation")
 
@@ -77,6 +80,13 @@ class EnglishLearningPipeline:
             corrected_sentence=corrected,
             detected_mistakes=sorted(set(mistakes)),
         )
+
+    @staticmethod
+    def _fix_common_irregular_past(text: str, mistakes: list[str]) -> str:
+        corrected, replacements = re.subn(r"\bgoed\b", "went", text, flags=re.IGNORECASE)
+        if replacements:
+            mistakes.append("verb_tense")
+        return corrected
 
     def _replace_words(self, text: str, mistakes: list[str]) -> str:
         def replace(match: re.Match[str]) -> str:

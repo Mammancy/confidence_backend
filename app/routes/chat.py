@@ -12,12 +12,13 @@ from app.dependencies.auth import authenticated_session_id, get_current_user
 from app.models.user import User
 from app.schemas.chat import ChatRequest, ChatResponse, ConversationHistoryResponse
 from app.services.chat_service import ChatService
+from app.services.rate_limit_service import user_limit
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 logger = logging.getLogger(__name__)
 
 
-@router.post("/", response_model=ChatResponse)
+@router.post("/", response_model=ChatResponse, dependencies=[Depends(user_limit("chat", 30, 60))])
 async def chat(
     payload: ChatRequest,
     request: Request,
@@ -52,7 +53,7 @@ async def chat(
     return result
 
 
-@router.post("/stream")
+@router.post("/stream", dependencies=[Depends(user_limit("chat", 30, 60))])
 async def chat_stream(
     payload: ChatRequest,
     request: Request,

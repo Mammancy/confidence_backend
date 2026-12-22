@@ -13,6 +13,7 @@ from app.schemas.admin_users import (
 )
 from app.schemas.user import BasicResponse
 from app.services.admin_user_service import AdminUserService
+from app.services.privacy_service import PrivacyDeletionError
 from app.services.admin_audit_service import AdminAuditService
 
 router = APIRouter(prefix="/admin/users", tags=["admin-users"])
@@ -130,7 +131,7 @@ def purge_admin_user(
     if user_id == current_admin.id:
         raise HTTPException(status_code=403, detail="Administrators cannot purge their own account.")
     try:
-        AdminUserService(db).purge_user(user_id)
+        pending = AdminUserService(db).purge_user(user_id)
         AdminAuditService(db).log(
             admin_user=current_admin,
             action="admin_user_purged",
@@ -138,7 +139,12 @@ def purge_admin_user(
             target_type="user",
             target_id=user_id,
         )
-        return BasicResponse(success=True, message="User permanently removed")
+        message = "User permanently removed"
+        if pending:
+            message += ". Audio cleanup is pending."
+        return BasicResponse(success=True, message=message)
+    except PrivacyDeletionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:

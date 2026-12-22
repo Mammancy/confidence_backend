@@ -1,6 +1,7 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -8,26 +9,30 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.ai.brain_unlock import BrainUnlockDecision, BrainUnlockEngine
 from app.ai.english_learning_pipeline import EnglishLearningPipeline, GrammarAnalysis
 from app.ai.personality import CHAZY_SYSTEM_PROMPT
-from app.ai.temporary_response_engine import TemporaryConversationalResponseEngine
+from app.ai.built_in_coach import BuiltInCoachEngine
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.user import User
 from app.schemas.chat import (
     ChatRequest,
     ChatResponse,
+    BrainUnlockMetadataResponse,
     ConversationHistoryMessage,
     ConversationHistoryResponse,
     GuidedLearningSessionResponse,
 )
+from app.services.ai_usage_service import AIUsageTracker
 from app.services.coaching_service import CoachingMetrics, CoachingService
 from app.services.conversation_scenario_service import ConversationScenarioService
 from app.services.hausa_learning_service import HausaLearningService
 from app.services.learning_analytics_service import LearningAnalyticsService
 from app.services.memory_management_service import MemoryManagementService
 
-_TEMP_RESPONSE_ENGINE = TemporaryConversationalResponseEngine()
+_BUILT_IN_COACH = BuiltInCoachEngine()
+_BRAIN_UNLOCK = BrainUnlockEngine()
 _ENGLISH_PIPELINE = EnglishLearningPipeline()
 _OPENAI_SERVICE = None
 _COACHING_SERVICE = CoachingService()
@@ -41,7 +46,7 @@ def _get_openai_service():
         try:
             from app.ai.openai_service import OpenAIService
         except ModuleNotFoundError as exc:
-            logger.warning("OpenAI package unavailable; using temporary chat response engine: %s", exc)
+            logger.warning("OpenAI package unavailable; using the built-in English coach: %s", exc)
             return None
 
         _OPENAI_SERVICE = OpenAIService()
@@ -60,9 +65,18 @@ class ChatService:
         user = self._resolve_user(payload)
         response_length_preference = self._resolve_response_length_preference(user, payload.response_length_preference)
         conversation = self._resolve_conversation(payload=payload, user=user)
+        conversation_style = self._conversation_style(payload.practice_mode)
+        correction_requested = self._explicit_correction_request(payload.message)
         hausa_result = _HAUSA_SERVICE.process(payload.message)
         coaching_text = hausa_result.english_text if hausa_result.is_hausa else payload.message
-        grammar_analysis = _ENGLISH_PIPELINE.analyze(coaching_text)
+        brain_unlock = _BRAIN_UNLOCK.decide(
+            coaching_text,
+            current_level=self._current_brain_unlock_level(conversation.id),
+        )
+        grammar_analysis = _ENGLISH_PIPELINE.analyze(
+            coaching_text,
+            include_surface_fixes=conversation_style == "correction_practice" or correction_requested,
+        )
         coaching_metrics = _COACHING_SERVICE.build_metrics(text=coaching_text, grammar_analysis=grammar_analysis)
         coaching_context = self._build_coaching_context(
             payload=payload,
@@ -71,6 +85,9 @@ class ChatService:
             coaching_metrics=coaching_metrics,
             response_length_preference=response_length_preference,
             hausa_result=hausa_result,
+            brain_unlock=brain_unlock.prompt_context() if brain_unlock.transition != "none" else None,
+            conversation_style=conversation_style,
+            correction_requested=correction_requested,
         )
         self.analytics_service.track_message(
             session_id=payload.session_id,
@@ -107,13 +124,16 @@ class ChatService:
             },
         )
 
-        learning_response, response_source = await self._generate_assistant_reply(
+        learning_response, response_source, fallback_used, response_model = await self._generate_assistant_reply(
+            user_id=user.id,
             session_id=payload.session_id,
             user_message=coaching_text,
             grammar_analysis=grammar_analysis,
             coaching_context=coaching_context,
+            brain_unlock=brain_unlock,
             request_id=request_id,
         )
+        ai_response_source = response_source
         if hausa_result.is_hausa:
             learning_response = self._with_hausa_guidance(learning_response, hausa_result)
         scenario_turn = None
@@ -124,8 +144,15 @@ class ChatService:
                 conversation_id=conversation.id,
                 message=coaching_text,
                 user_message_id=user_message_record.id,
+                assistant_reply=learning_response.get("reply")
+                if response_source.startswith("openai_compatible")
+                else None,
             )
-            learning_response = self._with_scenario_guidance(learning_response, scenario_turn)
+            learning_response = self._with_scenario_guidance(
+                learning_response,
+                scenario_turn,
+                preserve_model_reply=response_source.startswith("openai_compatible"),
+            )
             response_source = f"{response_source}+scenario"
         guided_session = self._build_guided_session(
             payload=payload,
@@ -147,6 +174,9 @@ class ChatService:
                 "conversation_id": conversation.id,
                 "source": "english_speaking_coach",
                 "response_source": response_source,
+                "ai_response_source": ai_response_source,
+                "fallback_used": fallback_used,
+                "model": response_model,
                 "practice_mode": payload.practice_mode,
                 "response_length_preference": response_length_preference,
                 "input_language": "hausa" if hausa_result.is_hausa else "english",
@@ -156,6 +186,7 @@ class ChatService:
                 "learning_response": learning_response,
                 "guided_session": guided_session.model_dump(),
                 "coaching_context": coaching_context,
+                "brain_unlock": brain_unlock.metadata(),
                 "saved_automatically": True,
                 "paired_user_message_id": user_message_record.id,
             },
@@ -166,6 +197,9 @@ class ChatService:
             user_id=user.id,
             conversation_id=conversation.id,
             status=response_source,
+            response_source=ai_response_source,
+            fallback_used=fallback_used,
+            model=response_model,
             practice_mode=payload.practice_mode,
             response_length_preference=response_length_preference,
             user_message=payload.message,
@@ -187,6 +221,7 @@ class ChatService:
             mistake_summary=coaching_metrics.mistake_summary,
             guided_session=guided_session,
             coaching_context=coaching_context,
+            brain_unlock=BrainUnlockMetadataResponse(**brain_unlock.metadata()),
             request_id=request_id,
             created_at=datetime.now(timezone.utc),
         )
@@ -194,21 +229,26 @@ class ChatService:
     async def _generate_assistant_reply(
         self,
         *,
+        user_id: int,
         session_id: str,
         user_message: str,
         grammar_analysis: GrammarAnalysis,
         coaching_context: dict[str, Any],
+        brain_unlock: BrainUnlockDecision,
         request_id: str | None = None,
-    ) -> tuple[dict[str, str], str]:
-        fallback_response = lambda: _TEMP_RESPONSE_ENGINE.generate_learning_response(
-            session_id=session_id,
-            user_message=user_message,
-            grammar_analysis=grammar_analysis,
-            coaching_context=coaching_context,
-        )
+    ) -> tuple[dict[str, str], str, bool, str]:
+        def fallback_response() -> dict[str, str]:
+            response = _BUILT_IN_COACH.generate_learning_response(
+                session_id=session_id,
+                user_message=user_message,
+                grammar_analysis=grammar_analysis,
+                coaching_context=coaching_context,
+            )
+            return _BRAIN_UNLOCK.apply_rules_fallback(response, brain_unlock)
+
         openai_service = _get_openai_service()
         if openai_service is None:
-            return fallback_response(), "temporary"
+            return fallback_response(), "rules_based", True, "confidence-coach-rules"
 
         result = await openai_service.generate_learning_response(
             system_prompt=CHAZY_SYSTEM_PROMPT,
@@ -216,8 +256,9 @@ class ChatService:
             coaching_context=coaching_context,
             request_id=request_id,
             fallback_response_factory=fallback_response,
+            usage_tracker=AIUsageTracker(self.db, user_id),
         )
-        return result.learning_response, result.source
+        return result.learning_response, result.source, result.fallback_used, result.model
 
     def get_conversation_history(
         self,
@@ -272,9 +313,18 @@ class ChatService:
         coaching_metrics: CoachingMetrics,
         response_length_preference: str,
         hausa_result=None,
+        brain_unlock: dict[str, Any] | None = None,
+        conversation_style: str = "natural_conversation",
+        correction_requested: bool = False,
     ) -> dict[str, Any]:
+        recent_conversation = self._recent_conversation_context(conversation.id)
+        relevant_recent_conversation = self._select_relevant_conversation_context(
+            payload.message, recent_conversation
+        )
         context = {
             "mode": payload.practice_mode,
+            "conversation_style": conversation_style,
+            "correction_requested": correction_requested,
             "response_length_preference": response_length_preference,
             "response_length_instruction": self._response_length_instruction(response_length_preference),
             "original_message": grammar_analysis.original_message,
@@ -285,13 +335,15 @@ class ChatService:
             "vocabulary_suggestions": coaching_metrics.vocabulary_suggestions,
             "daily_challenge": coaching_metrics.daily_challenge,
             "speaking_prompt": coaching_metrics.speaking_prompt,
-            "recent_conversation": self._recent_conversation_context(conversation.id),
+            "recent_conversation": relevant_recent_conversation,
             "follow_up_instruction": (
-                "Ask exactly one short follow-up question that is specific to the learner's latest "
-                "message, recent conversation, interests, goals, practice mode, or recurring mistakes. "
-                "Use generic follow-ups only when no meaningful context exists."
+                "Ask at most one short, contextual follow-up question when it would continue the "
+                "conversation naturally. Do not add a question when a direct answer or supportive "
+                "reply is complete. Avoid generic follow-ups when meaningful context exists."
             ),
         }
+        if brain_unlock is not None:
+            context["brain_unlock"] = brain_unlock
         if hausa_result is not None and hausa_result.is_hausa:
             context.update(
                 {
@@ -304,6 +356,39 @@ class ChatService:
                 }
             )
         return context
+
+    @staticmethod
+    def _conversation_style(practice_mode: str) -> str:
+        mode = str(practice_mode or "chat").strip().casefold()
+        if mode in {"correction", "grammar", "correction_practice"}:
+            return "correction_practice"
+        if mode in {"coaching", "english_coaching", "challenge", "vocabulary", "scenario"}:
+            return "english_coaching"
+        # Older clients send chat, voice, or hausa; all remain natural by default.
+        return "natural_conversation"
+
+    @staticmethod
+    def _explicit_correction_request(message: str) -> bool:
+        text = " ".join(str(message or "").casefold().replace("’", "'").split())
+        patterns = (
+            r"\b(?:please\s+)?correct\s+(?:(?:my|this|the)\s+)?(?:grammar|sentence|english|mistake|mistakes)\b",
+            r"\bfix\s+(?:(?:my|this|the)\s+)?(?:grammar|sentence|english)\b",
+            r"\bcheck\s+my\s+(?:grammar|sentence|english)\b",
+            r"\bwhat\s+is\s+wrong\s+with\s+my\s+(?:sentence|grammar)\b",
+        )
+        return any(re.search(pattern, text) for pattern in patterns)
+
+    def _current_brain_unlock_level(self, conversation_id: int) -> int:
+        """Continue from assistant-message metadata without adding a table or migration."""
+        latest_assistant = self.db.scalar(
+            select(Message)
+            .where(Message.conversation_id == conversation_id, Message.role == "assistant")
+            .order_by(Message.id.desc())
+            .limit(1)
+        )
+        return _BRAIN_UNLOCK.level_from_assistant_metadata(
+            latest_assistant.metadata_json if latest_assistant is not None else None
+        )
 
     def _recent_conversation_context(self, conversation_id: int) -> list[dict[str, str]]:
         messages = list(
@@ -326,6 +411,44 @@ class ChatService:
                 }
             )
         return recent
+
+    @staticmethod
+    def _select_relevant_conversation_context(
+        latest_message: str,
+        recent_messages: list[dict[str, str]],
+    ) -> list[dict[str, str]]:
+        """Keep nearby context for follow-ups, and drop stale topics after a clear shift."""
+        if not recent_messages:
+            return []
+        normalized = " ".join(str(latest_message or "").casefold().replace("’", "'").split())
+        continuation = re.match(
+            r"^(?:yes\b|no\b|okay\b|ok\b|exactly\b|why\b|then\b|and\b|but\b|so\b|"
+            r"how about\b|what about\b|tell me more\b|explain more\b|give me\b|another\b|more\b|"
+            r"let me try\b|i(?:'m| am) good\b|i(?:'m| am) fine\b|not bad\b|it\b|that\b|this\b)",
+            normalized,
+        )
+        if continuation:
+            return recent_messages[-4:]
+
+        stop_words = {
+            "a", "an", "and", "are", "am", "as", "at", "be", "but", "do", "for", "from", "have",
+            "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "the", "this", "that",
+            "to", "was", "we", "what", "when", "where", "who", "why", "will", "with", "you", "your",
+            "today", "yesterday", "tomorrow", "morning", "evening",
+        }
+        latest_words = {
+            word for word in re.findall(r"[a-z']+", normalized)
+            if len(word) > 2 and word not in stop_words
+        }
+        for previous in reversed(recent_messages):
+            content = str(previous.get("content") or "").casefold()
+            previous_words = {
+                word for word in re.findall(r"[a-z']+", content)
+                if len(word) > 2 and word not in stop_words
+            }
+            if latest_words.intersection(previous_words):
+                return recent_messages[-4:]
+        return []
 
     def _resolve_response_length_preference(self, user: User, requested: str | None) -> str:
         if requested is not None:
@@ -354,9 +477,16 @@ class ChatService:
         enhanced["confidence_tip"] = "Say the English version slowly once, then say it again naturally."
         return enhanced
 
-    def _with_scenario_guidance(self, learning_response: dict[str, str], scenario_turn) -> dict[str, str]:
+    def _with_scenario_guidance(
+        self,
+        learning_response: dict[str, str],
+        scenario_turn,
+        *,
+        preserve_model_reply: bool = False,
+    ) -> dict[str, str]:
         enhanced = dict(learning_response)
-        enhanced["reply"] = self._first_sentence(scenario_turn.assistant_reply)
+        if not preserve_model_reply:
+            enhanced["reply"] = self._first_sentence(scenario_turn.assistant_reply)
         enhanced["suggested_topic"] = self._as_question(scenario_turn.next_prompt)
         enhanced["confidence_tip"] = scenario_turn.coaching_tip
         enhanced["explanation"] = self._first_sentence(scenario_turn.feedback)

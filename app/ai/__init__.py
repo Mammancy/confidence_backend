@@ -8,7 +8,7 @@ __all__ = [
     "OpenAIClient",
     "OpenAIService",
     "OpenAIServiceResult",
-    "TemporaryConversationalResponseEngine",
+    "BuiltInCoachEngine",
 ]
 
 
@@ -23,9 +23,9 @@ def __getattr__(name: str):
         }
         return values[name]
 
-    if name == "TemporaryConversationalResponseEngine":
-        from app.ai.temporary_response_engine import TemporaryConversationalResponseEngine
+    if name == "BuiltInCoachEngine":
+        from app.ai.built_in_coach import BuiltInCoachEngine
 
-        return TemporaryConversationalResponseEngine
+        return BuiltInCoachEngine
 
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

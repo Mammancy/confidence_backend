@@ -1,4 +1,5 @@
 from pathlib import Path
+from sqlalchemy.engine import make_url
 
 
 def resolve_sqlite_url(database_url: str) -> str:
@@ -18,6 +19,15 @@ def resolve_sqlite_url(database_url: str) -> str:
         return database_url
 
     return f"sqlite:///{db_path.resolve()}"
+
+
+def resolve_database_url(database_url: str) -> str:
+    """Keep SQLite local URLs intact and route PostgreSQL URLs through Psycopg 3."""
+    parsed = make_url(database_url)
+    if parsed.drivername in {"postgres", "postgresql"}:
+        parsed = parsed.set(drivername="postgresql+psycopg")
+        return parsed.render_as_string(hide_password=False)
+    return resolve_sqlite_url(database_url)
 
 
 def sqlite_connect_args(database_url: str) -> dict:

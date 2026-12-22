@@ -1,14 +1,14 @@
-﻿from collections.abc import Generator
+from collections.abc import Generator
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config.settings import get_settings
-from app.database.config import resolve_sqlite_url, sqlite_connect_args
+from app.database.config import resolve_database_url, sqlite_connect_args
 from app.models import Base
 
 settings = get_settings()
-database_url = resolve_sqlite_url(settings.database_url)
+database_url = resolve_database_url(settings.database_url)
 connect_args = sqlite_connect_args(database_url)
 
 engine = create_engine(
@@ -85,10 +85,13 @@ def _upgrade_sqlite_schema() -> None:
                 "response_length_preference": "ALTER TABLE users ADD COLUMN response_length_preference VARCHAR(32) DEFAULT 'SHORT'",
                 "role": "ALTER TABLE users ADD COLUMN role VARCHAR(32) DEFAULT 'user'",
                 "public_profile_visible": "ALTER TABLE users ADD COLUMN public_profile_visible BOOLEAN DEFAULT 1",
+                "memory_enabled": "ALTER TABLE users ADD COLUMN memory_enabled BOOLEAN NOT NULL DEFAULT 0",
+                "play_account_nonce": "ALTER TABLE users ADD COLUMN play_account_nonce VARCHAR(36)",
             }
             for column_name, statement in user_column_sql.items():
                 if column_name not in user_columns:
                     connection.execute(text(statement))
+            connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_play_account_nonce ON users(play_account_nonce)"))
 
         if "vocabulary_notebook_entries" in table_names:
             vocabulary_columns = {column["name"] for column in inspector.get_columns("vocabulary_notebook_entries")}

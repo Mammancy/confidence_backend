@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import base64
 import hashlib
@@ -29,8 +29,7 @@ class AuthService:
 
     def sign_up(self, payload: SignUpRequest) -> User:
         email = payload.email.lower().strip()
-        role = "admin" if email in self.settings.admin_emails else "user"
-        return self.create_user(payload, role=role)
+        return self.create_user(payload, role="user")
 
     def create_user(self, payload: SignUpRequest, *, role: str = "user") -> User:
         email = payload.email.lower().strip()
@@ -119,26 +118,15 @@ class AuthService:
         self.db.refresh(user)
         return user
 
-    def delete_account(self, user_id: int) -> None:
-        user = self.db.get(User, user_id)
-        if user is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profile not found.")
-
-        user.email = f"deleted-user-{user.id}@deleted.local"
-        user.external_id = f"deleted:{user.id}"
-        user.full_name = "Deleted user"
-        user.phone_number = None
-        user.country = None
-        user.state = None
-        user.bio = None
-        user.learning_goal = None
-        user.password_hash = None
-        user.password_reset_token_hash = None
-        user.password_reset_expires_at = None
-        user.is_active = False
-        self.db.add(user)
-        RefreshTokenService(self.db).revoke_all_for_user(user_id, commit=False)
-        self.db.commit()
+    def delete_account(self, user_id: int, password: str) -> int:
+        user = self.get_profile(user_id)
+        if not user.password_hash or not self._verify_password(password, user.password_hash):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect password.")
+        from app.services.privacy_service import PrivacyDeletionError, erase_account
+        try:
+            return erase_account(self.db, user_id)
+        except PrivacyDeletionError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     def forgot_password(self, payload: ForgotPasswordRequest) -> None:
         email = payload.email.lower().strip()

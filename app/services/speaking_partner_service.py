@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.models.speaking_partner import PracticeRequest, SpeakingPartnerProfile
 from app.models.user import User
+from app.services.community_safety_service import blocked_ids, require_community_contact
 from app.schemas.speaking_partner import (
     PracticeRequestCreate,
     PracticeRequestListResponse,
@@ -37,9 +38,13 @@ class SpeakingPartnerService:
     ) -> SpeakingPartnerListResponse:
         query = (
             select(SpeakingPartnerProfile)
+            .join(User, User.id == SpeakingPartnerProfile.user_id)
             .where(
+                User.is_active.is_(True),
+                User.public_profile_visible.is_(True),
                 SpeakingPartnerProfile.is_public.is_(True),
                 SpeakingPartnerProfile.user_id != current_user_id,
+                SpeakingPartnerProfile.user_id.not_in(blocked_ids(self.db, current_user_id)),
             )
             .order_by(SpeakingPartnerProfile.updated_at.desc())
         )
@@ -70,9 +75,13 @@ class SpeakingPartnerService:
 
         candidates = self.db.scalars(
             select(SpeakingPartnerProfile)
+            .join(User, User.id == SpeakingPartnerProfile.user_id)
             .where(
+                User.is_active.is_(True),
+                User.public_profile_visible.is_(True),
                 SpeakingPartnerProfile.is_public.is_(True),
                 SpeakingPartnerProfile.user_id != current_user.id,
+                SpeakingPartnerProfile.user_id.not_in(blocked_ids(self.db, current_user.id)),
             )
             .order_by(SpeakingPartnerProfile.updated_at.desc())
         ).all()
@@ -109,8 +118,10 @@ class SpeakingPartnerService:
         if payload.receiver_user_id == sender.id:
             raise ValueError("Choose another learner for conversation practice.")
 
+        if payload.receiver_user_id in blocked_ids(self.db, sender.id):
+            raise ValueError("Speaking partner is not available for requests.")
         receiver = self.db.get(User, payload.receiver_user_id)
-        if receiver is None:
+        if receiver is None or not receiver.is_active or not receiver.public_profile_visible:
             raise ValueError("Speaking partner not found.")
 
         receiver_profile = self._profile_for_user(payload.receiver_user_id)
@@ -144,6 +155,8 @@ class SpeakingPartnerService:
             .where(or_(PracticeRequest.sender_user_id == user_id, PracticeRequest.receiver_user_id == user_id))
             .order_by(PracticeRequest.created_at.desc())
         ).all()
+        hidden = blocked_ids(self.db, user_id)
+        requests = [item for item in requests if item.sender_user_id not in hidden and item.receiver_user_id not in hidden]
         incoming = [self._request_response(item) for item in requests if item.receiver_user_id == user_id]
         outgoing = [self._request_response(item) for item in requests if item.sender_user_id == user_id]
         return PracticeRequestListResponse(incoming=incoming, outgoing=outgoing)
@@ -158,6 +171,9 @@ class SpeakingPartnerService:
         request = self.db.get(PracticeRequest, request_id)
         if request is None:
             raise ValueError("Practice request not found.")
+
+        if user_id in {request.sender_user_id, request.receiver_user_id}:
+            require_community_contact(self.db, request.sender_user_id, request.receiver_user_id)
 
         if payload.status in {"accepted", "rejected"} and request.receiver_user_id != user_id:
             raise PermissionError("Only the receiving learner can accept or reject this request.")

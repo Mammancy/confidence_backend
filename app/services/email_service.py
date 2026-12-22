@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import logging
 import smtplib
@@ -56,14 +56,21 @@ class EmailService:
 
     def configuration_issues(self) -> list[str]:
         issues = []
-        if self.settings.smtp_host and self.settings.smtp_host != "smtp.gmail.com":
-            issues.append("SMTP_HOST must be smtp.gmail.com for Gmail App Password delivery.")
-        if self.settings.smtp_port and self.settings.smtp_port != 587:
-            issues.append("SMTP_PORT must be 587 for Gmail STARTTLS delivery.")
-        if not self.settings.smtp_use_tls:
-            issues.append("SMTP_USE_TLS must be true for Gmail STARTTLS delivery.")
-        if self.settings.smtp_use_ssl:
-            issues.append("SMTP_USE_SSL must be false for Gmail STARTTLS delivery.")
+        host = (self.settings.smtp_host or "").strip().lower()
+        if self.settings.smtp_use_tls and self.settings.smtp_use_ssl:
+            issues.append("Enable either SMTP_USE_TLS or SMTP_USE_SSL, not both.")
+        elif not self.settings.smtp_use_tls and not self.settings.smtp_use_ssl:
+            issues.append("SMTP must use TLS or SSL; unencrypted SMTP is not supported.")
+
+        # Gmail App Passwords use STARTTLS on port 587. Other providers may
+        # use their own host and either STARTTLS or implicit TLS (commonly 465).
+        if host == "smtp.gmail.com":
+            if self.settings.smtp_port != 587:
+                issues.append("SMTP_PORT must be 587 for Gmail STARTTLS delivery.")
+            if not self.settings.smtp_use_tls:
+                issues.append("SMTP_USE_TLS must be true for Gmail STARTTLS delivery.")
+            if self.settings.smtp_use_ssl:
+                issues.append("SMTP_USE_SSL must be false for Gmail STARTTLS delivery.")
         return issues
 
     def send_password_reset_email(self, *, recipient: str, reset_link: str, reset_code: str) -> None:

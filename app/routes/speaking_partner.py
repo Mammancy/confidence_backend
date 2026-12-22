@@ -17,6 +17,7 @@ from app.schemas.speaking_partner import (
 )
 from app.services.partner_review_service import PartnerReviewService
 from app.services.speaking_partner_service import SpeakingPartnerService
+from app.services.rate_limit_service import user_limit
 
 router = APIRouter(prefix="/speaking-partners", tags=["speaking-partners"])
 
@@ -90,7 +91,7 @@ async def update_my_speaking_partner_profile(
     return SpeakingPartnerService(db).update_my_profile(user=current_user, payload=payload)
 
 
-@router.post("/requests", response_model=PracticeRequestResponse)
+@router.post("/requests", response_model=PracticeRequestResponse, dependencies=[Depends(user_limit("partner-request", 20, 3600))])
 async def create_practice_request(
     payload: PracticeRequestCreate,
     current_user: User = Depends(get_current_user),

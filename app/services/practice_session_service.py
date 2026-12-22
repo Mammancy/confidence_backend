@@ -9,6 +9,7 @@ from app.models.achievement import AchievementAward
 from app.models.practice_session import PracticeSession
 from app.models.speaking_partner import PracticeRequest
 from app.models.user import User
+from app.services.community_safety_service import blocked_ids, require_community_contact
 from app.schemas.practice_session import (
     PracticeSessionCreate,
     PracticeSessionFeedback,
@@ -33,6 +34,7 @@ class PracticeSessionService:
         if user.id not in {request.sender_user_id, request.receiver_user_id}:
             raise PermissionError("Only request participants can schedule this practice session.")
 
+        require_community_contact(self.db, request.sender_user_id, request.receiver_user_id)
         session = PracticeSession(
             requester_user_id=request.sender_user_id,
             partner_user_id=request.receiver_user_id,
@@ -54,7 +56,9 @@ class PracticeSessionService:
             .where(or_(PracticeSession.requester_user_id == user_id, PracticeSession.partner_user_id == user_id))
             .order_by(PracticeSession.scheduled_at.asc())
         ).all()
-        return PracticeSessionListResponse(sessions=[self._response(session) for session in sessions])
+        hidden = blocked_ids(self.db, user_id)
+        return PracticeSessionListResponse(sessions=[self._response(session) for session in sessions
+            if session.requester_user_id not in hidden and session.partner_user_id not in hidden])
 
     def get(self, *, session_id: int, user_id: int) -> PracticeSessionResponse:
         session = self._authorized_session(session_id=session_id, user_id=user_id)
@@ -119,6 +123,7 @@ class PracticeSessionService:
             raise ValueError("Practice session not found.")
         if user_id not in {session.requester_user_id, session.partner_user_id}:
             raise PermissionError("Only session participants can access this practice session.")
+        require_community_contact(self.db, session.requester_user_id, session.partner_user_id)
         return session
 
     def _set_feedback(self, session: PracticeSession, user_id: int, feedback: str) -> None:

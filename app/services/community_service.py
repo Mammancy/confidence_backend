@@ -19,6 +19,7 @@ from app.schemas.community import (
     PublicAchievement,
     PublicProfile,
 )
+from app.services.community_safety_service import blocked_ids
 from app.services.level_service import level_label_for_xp
 from app.services.speaking_challenge_service import SpeakingChallengeService
 
@@ -27,8 +28,8 @@ class CommunityService:
     def __init__(self, db: Session):
         self.db = db
 
-    def get_feed(self, *, limit: int = 25, offset: int = 0) -> CommunityFeedResponse:
-        users = self._public_users()
+    def get_feed(self, *, limit: int = 25, offset: int = 0, viewer_id: int | None = None) -> CommunityFeedResponse:
+        users = self._public_users(viewer_id)
         summaries = self._summary_map(users)
         activities: list[CommunityActivity] = []
 
@@ -50,14 +51,16 @@ class CommunityService:
             offset=offset,
         )
 
-    def list_users(self, *, limit: int = 25, offset: int = 0) -> CommunityUsersResponse:
-        users = self._public_users()
+    def list_users(self, *, limit: int = 25, offset: int = 0, viewer_id: int | None = None) -> CommunityUsersResponse:
+        users = self._public_users(viewer_id)
         summaries = list(self._summary_map(users).values())
         summaries.sort(key=lambda user: (-user.xp, -user.streak, user.display_name.lower(), user.id))
         total = len(summaries)
         return CommunityUsersResponse(users=summaries[offset : offset + limit], total=total, limit=limit, offset=offset)
 
-    def get_public_profile(self, user_id: int) -> PublicProfile:
+    def get_public_profile(self, user_id: int, viewer_id: int | None = None) -> PublicProfile:
+        if viewer_id is not None and user_id in blocked_ids(self.db, viewer_id):
+            raise ValueError("Public profile not found.")
         user = self.db.get(User, user_id)
         if user is None or not user.is_active or not user.public_profile_visible or user.role == "admin":
             raise ValueError("Public profile not found.")
@@ -79,11 +82,12 @@ class CommunityService:
                 .limit(12)
             ).all()
         ]
-        recent_activity = self.get_feed(limit=100, offset=0).activities
+        recent_activity = self.get_feed(limit=100, offset=0, viewer_id=viewer_id).activities
         user_activity = [activity for activity in recent_activity if activity.user.id == user.id][:10]
         return PublicProfile(user=summary, achievements=achievements, recent_activity=user_activity)
 
-    def _public_users(self) -> list[User]:
+    def _public_users(self, viewer_id: int | None = None) -> list[User]:
+        hidden = blocked_ids(self.db, viewer_id) if viewer_id is not None else set()
         return list(
             self.db.scalars(
                 select(User)
@@ -91,6 +95,7 @@ class CommunityService:
                     User.is_active.is_(True),
                     User.public_profile_visible.is_(True),
                     User.role != "admin",
+                    User.id.not_in(hidden),
                 )
                 .order_by(User.created_at.desc(), User.id.desc())
             ).all()

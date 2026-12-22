@@ -84,7 +84,7 @@ class VoiceRoomSignalingManager:
 
     @staticmethod
     def _user_payload(user: User) -> dict[str, Any]:
-        display_name = user.full_name or user.email or f"Learner {user.id}"
+        display_name = user.full_name or f"Learner {user.id}"
         initials = "".join(part[0] for part in display_name.split() if part)[:2].upper() or "CL"
         return {
             "id": user.id,

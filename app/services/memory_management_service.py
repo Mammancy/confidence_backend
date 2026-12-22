@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from typing import Any
 
@@ -9,6 +9,7 @@ from app.memory.session_memory import SessionMemoryStore
 from app.models.memory import Memory
 from app.models.memory_summary import MemorySummary
 from app.models.message import Message
+from app.models.user import User
 
 DEFAULT_MEMORY_CACHE = SessionMemoryStore()
 
@@ -39,7 +40,7 @@ class MemoryManagementService:
         self.db.add(message)
         self._flush_refresh(message)
 
-        if user_id is not None:
+        if user_id is not None and self.db.scalar(select(User.memory_enabled).where(User.id == user_id).with_for_update()):
             history_memory = Memory(
                 user_id=user_id,
                 conversation_id=conversation_id,
@@ -50,7 +51,8 @@ class MemoryManagementService:
             )
             self.db.add(history_memory)
             self._flush_refresh(history_memory)
-            self.cache.add(f"conversation:{conversation_id}:history", f"{role}: {content}")
+        else:
+            self.db.commit()
         return message
 
     def store_user_detail(
@@ -62,6 +64,7 @@ class MemoryManagementService:
         conversation_id: int | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> Memory:
+        self._require_memory_enabled(user_id)
         key = f"user_detail:{detail_key.strip().lower()}"
         existing = self.db.scalar(
             select(Memory)
@@ -85,7 +88,6 @@ class MemoryManagementService:
             )
             self.db.add(memory)
         self._flush_refresh(memory)
-        self.cache.add(f"user:{user_id}:details", f"{detail_key}:{detail_value}")
         return memory
 
     def store_memory_summary(
@@ -96,15 +98,15 @@ class MemoryManagementService:
         conversation_id: int | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> MemorySummary:
+        self._require_memory_enabled(user_id)
         memory_summary = MemorySummary(
             user_id=user_id,
             conversation_id=conversation_id,
             summary=summary,
-            summary_type="learning_progress",
             metadata_json=metadata or {},
         )
         self.db.add(memory_summary)
-        self._flush_refresh(memory_summary)
+        self.db.flush()
         memory = Memory(
             user_id=user_id,
             conversation_id=conversation_id,
@@ -115,7 +117,6 @@ class MemoryManagementService:
         )
         self.db.add(memory)
         self._flush_refresh(memory)
-        self.cache.add(f"user:{user_id}:summaries", summary)
         return memory_summary
 
     def get_important_user_details(self, *, user_id: int, limit: int = 50) -> list[Memory]:
@@ -145,10 +146,14 @@ class MemoryManagementService:
                 for item in self.get_important_user_details(user_id=user_id, limit=detail_limit)
             ],
             "learning_summaries": [
-                {"summary": item.summary, "type": item.summary_type, "updated_at": item.updated_at}
+                {"summary": item.summary, "type": "learning_progress", "updated_at": item.updated_at}
                 for item in self.get_learning_summaries(user_id=user_id, limit=summary_limit)
             ],
         }
+
+    def _require_memory_enabled(self, user_id: int) -> None:
+        if not self.db.scalar(select(User.memory_enabled).where(User.id == user_id)):
+            raise ValueError("Learning memory is disabled.")
 
     def _flush_refresh(self, instance: Any) -> None:
         self.db.commit()
