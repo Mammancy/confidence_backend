@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.database.session import get_db
 from app.dependencies.auth import get_current_user
 from app.models.user import User
-from app.models.world_mission import WorldMission
+from app.models.world_mission import WorldMission, WorldMissionAttempt
 from app.services.rate_limit_service import user_limit
 
 router = APIRouter(prefix="/world-missions", tags=["world-missions"])
@@ -78,3 +78,41 @@ def complete_mission(mission_id: int, payload: MissionUpdate, current_user: User
     db.commit()
     db.refresh(mission)
     return view(mission)
+
+
+@router.post("/{mission_id}/repeat", dependencies=[Depends(user_limit("mission-repeat", 30, 3600))])
+def repeat_mission(mission_id: int, current_user: User = Depends(get_current_user),
+                   db: Session = Depends(get_db)) -> dict:
+    mission = db.scalar(select(WorldMission).where(
+        WorldMission.id == mission_id, WorldMission.user_id == current_user.id
+    ).with_for_update())
+    if mission is None:
+        raise HTTPException(404, "Mission not found.")
+    if mission.status == "assigned":
+        return view(mission)
+    if mission.status != "completed" or mission.completed_at is None:
+        raise HTTPException(409, "Only completed missions can be repeated.")
+    db.add(WorldMissionAttempt(mission_id=mission.id, reflection=mission.reflection,
+                               completed_at=mission.completed_at))
+    mission.status = "assigned"
+    mission.reflection = None
+    mission.assigned_at = datetime.now(timezone.utc)
+    mission.completed_at = None
+    db.commit()
+    db.refresh(mission)
+    return view(mission)
+
+
+@router.get("/{mission_id}/history")
+def mission_history(mission_id: int, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)) -> dict:
+    mission = db.scalar(select(WorldMission).where(
+        WorldMission.id == mission_id, WorldMission.user_id == current_user.id))
+    if mission is None:
+        raise HTTPException(404, "Mission not found.")
+    attempts = db.scalars(select(WorldMissionAttempt).where(
+        WorldMissionAttempt.mission_id == mission_id).order_by(WorldMissionAttempt.id.desc()).limit(100))
+    items = [{"completed_at": a.completed_at, "reflection": a.reflection or ""} for a in attempts]
+    if mission.status == "completed":
+        items.insert(0, {"completed_at": mission.completed_at, "reflection": mission.reflection or ""})
+    return {"attempts": items}

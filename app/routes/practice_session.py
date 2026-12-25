@@ -53,6 +53,31 @@ async def list_practice_sessions(
     return PracticeSessionService(db).list(user_id=current_user.id)
 
 
+@router.get("/inbox")
+def practice_inbox(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+    from sqlalchemy import func, or_
+    from app.models.practice_room_message import PracticeRoomMessage
+    from app.models.practice_session import PracticeSession
+
+    latest = (select(PracticeRoomMessage.session_id, func.max(PracticeRoomMessage.id).label("message_id"))
+              .join(PracticeSession, PracticeSession.id == PracticeRoomMessage.session_id)
+              .where(or_(PracticeSession.requester_user_id == current_user.id,
+                         PracticeSession.partner_user_id == current_user.id))
+              .group_by(PracticeRoomMessage.session_id).subquery())
+    rows = db.scalars(select(PracticeRoomMessage).join(latest, PracticeRoomMessage.id == latest.c.message_id)
+                      .order_by(PracticeRoomMessage.created_at.desc(), PracticeRoomMessage.id.desc()).limit(50)).all()
+    manager = PracticeRoomManager(db)
+    items = []
+    for message in rows:
+        try:
+            session = manager.authorize_session(session_id=message.session_id, user_id=current_user.id)
+        except (PermissionError, ValueError):
+            continue
+        items.append({"session_id": session.id, "topic": session.topic, "content": message.content,
+                      "created_at": message.created_at, "sender_user_id": message.sender_user_id})
+    return {"items": items}
+
+
 @router.post("/{session_id}/room", response_model=PracticeRoomResponse)
 async def create_practice_room(
     session_id: int,
@@ -155,7 +180,11 @@ async def end_practice_room(
     db: Session = Depends(get_db),
 ) -> PracticeRoomResponse:
     try:
-        return PracticeRoomService(db).end_room(session_id=session_id, user_id=current_user.id)
+        room = PracticeRoomService(db).end_room(session_id=session_id, user_id=current_user.id)
+        PracticeSessionService(db).complete(
+            session_id=session_id, user=current_user, payload=PracticeSessionFeedback()
+        )
+        return room
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:

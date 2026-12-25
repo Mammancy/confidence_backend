@@ -37,6 +37,32 @@
     </form>
   </section>
   {% else %}<p>No arguments awaiting review.</p>{% endfor %}
+  <h2>Pending discussions</h2>
+  {% for p in posts %}
+  <section style="border: 1px solid #888; padding: 16px; margin: 12px 0">
+    <h3>{{ p.title }}</h3>
+    <p>Learner {{ p.user_id }} · {{ p.created_at }}</p>
+    <p style="white-space: pre-wrap">{{ p.body }}</p>
+    <form method="post" action="/admin/moderation/discussion/{{ p.id }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <button name="status" value="approved">Approve</button>
+      <button name="status" value="rejected">Reject</button>
+    </form>
+  </section>
+  {% else %}<p>No discussions awaiting review.</p>{% endfor %}
+  <h2>Open support tickets</h2>
+  {% for t in tickets %}
+  <section style="border: 1px solid #888; padding: 16px; margin: 12px 0">
+    <h3>{{ t.subject }} · {{ t.id }}</h3>
+    <p>Learner {{ t.user_id }} · {{ t.created_at }}</p>
+    <p style="white-space: pre-wrap">{{ t.message }}</p>
+    <form method="post" action="/admin/moderation/ticket/{{ t.id }}">
+      <input type="hidden" name="csrf" value="{{ csrf_token }}">
+      <label>Response <textarea name="response" required minlength="2" maxlength="1500"></textarea></label>
+      <button type="submit">Resolve and send response</button>
+    </form>
+  </section>
+  {% else %}<p>No open support tickets.</p>{% endfor %}
   <p>Each queue displays up to 100 items. Reload after reviewing to see the next items.</p>
 </main>
 </body>

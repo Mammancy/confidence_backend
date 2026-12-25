@@ -146,19 +146,35 @@ def admin_moderation(request: Request, current_admin: User = Depends(get_admin_u
                      db: Session = Depends(get_db)) -> HTMLResponse:
     from sqlalchemy import select
     from app.models.arena import ArenaEntry
+    from app.models.learning_journey import CommunityPost, SupportTicket
     from app.models.community_safety import CommunityReport
     reports = db.scalars(select(CommunityReport).where(CommunityReport.status == "open")
                          .order_by(CommunityReport.id).limit(100)).all()
     entries = db.scalars(select(ArenaEntry).where(ArenaEntry.status == "pending")
                          .order_by(ArenaEntry.id).limit(100)).all()
-    return _admin_template(request, "admin/moderation.html", current_admin, reports=reports, entries=entries)
+    posts = db.scalars(select(CommunityPost).where(CommunityPost.status == "pending")
+                       .order_by(CommunityPost.id).limit(100)).all()
+    tickets = db.scalars(select(SupportTicket).where(SupportTicket.status == "open")
+                         .order_by(SupportTicket.id).limit(100)).all()
+    return _admin_template(request, "admin/moderation.html", current_admin, reports=reports,
+                           entries=entries, posts=posts, tickets=tickets)
+
+@router.post("/admin/moderation/discussion/{post_id}", include_in_schema=False)
+async def moderate_discussion(post_id: int, request: Request, current_admin: User = Depends(get_admin_user),
+                              db: Session = Depends(get_db)) -> RedirectResponse:
+    from app.routes.learning_journey import Review, review_discussion
+    fields = await _moderation_fields(request)
+    if fields["status"] not in {"approved", "rejected"}:
+        raise HTTPException(status_code=422, detail="Invalid status.")
+    review_discussion(post_id, Review(**fields), request, admin=current_admin, csrf=None, db=db)
+    return RedirectResponse("/admin/moderation", status_code=303)
 
 
 async def _moderation_fields(request: Request) -> dict:
     body = bytearray()
     async for chunk in request.stream():
         body.extend(chunk)
-        if len(body) > 4096:
+        if len(body) > 20000:
             raise HTTPException(status_code=413, detail="Form is too large.")
     try:
         fields = parse_qs(body.decode("utf-8"), max_num_fields=10)
@@ -168,7 +184,18 @@ async def _moderation_fields(request: Request) -> dict:
     expected = request.cookies.get(ADMIN_CSRF_COOKIE, "")
     if not expected or not hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=403, detail="Invalid admin CSRF token.")
-    return {"status": (fields.get("status") or [""])[0]}
+    return {"status": (fields.get("status") or [""])[0], "response": (fields.get("response") or [""])[0]}
+
+
+@router.post("/admin/moderation/ticket/{ticket_id}", include_in_schema=False)
+async def resolve_support_ticket(ticket_id: int, request: Request, current_admin: User = Depends(get_admin_user),
+                                 db: Session = Depends(get_db)) -> RedirectResponse:
+    from app.routes.learning_journey import TicketResolve, resolve_ticket
+    fields = await _moderation_fields(request)
+    if not 2 <= len(fields["response"].strip()) <= 1500:
+        raise HTTPException(status_code=422, detail="Enter a response of 2 to 1500 characters.")
+    resolve_ticket(ticket_id, TicketResolve(response=fields["response"]), request, admin=current_admin, db=db)
+    return RedirectResponse("/admin/moderation", status_code=303)
 
 
 @router.post("/admin/moderation/report/{report_id}", include_in_schema=False)

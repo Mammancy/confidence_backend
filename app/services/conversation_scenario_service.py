@@ -326,6 +326,15 @@ class ConversationScenarioService:
     def _next_prompt(self, template: ScenarioTemplate, scenario_session: ConversationScenarioSession) -> str:
         index = min(scenario_session.current_step, len(template.steps) - 1)
         focus = template.steps[index]
+        tomorrow = (scenario_session.scenario_context or {}).get("tomorrow")
+        if isinstance(tomorrow, dict) and tomorrow.get("goal"):
+            goal = str(tomorrow["goal"])[:160]
+            prompts = {
+                "beginner": f"Practice {focus} in one sentence.",
+                "intermediate": f"Practice {focus} using a specific detail from your event.",
+                "advanced": f"Practice {focus} with an example and a follow-up question.",
+            }
+            return f"{prompts.get(scenario_session.difficulty, prompts['intermediate'])} Your goal: {goal}"
         prompts = {
             "beginner": f"Please answer with one clear sentence about {focus}.",
             "intermediate": f"Please explain {focus} in two or three connected sentences.",

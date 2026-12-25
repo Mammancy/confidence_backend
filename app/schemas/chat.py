@@ -1,4 +1,4 @@
-from datetime import datetime
+﻿from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -107,3 +107,5 @@ class ConversationHistoryResponse(BaseModel):
     limit: int
     offset: int
     count: int
+    total_count: int = 0
+    has_older: bool = False

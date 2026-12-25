@@ -1,4 +1,4 @@
-from collections.abc import Generator
+﻿from collections.abc import Generator
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -41,7 +41,12 @@ async def init_db() -> None:
     # Ensures model metadata from all imported model modules is registered.
     import app.models  # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
+    if settings.environment.strip().lower() in {"production", "prod"}:
+        from app.database.release_schema import verify_release_schema
+        with engine.connect() as connection:
+            verify_release_schema(connection, Base.metadata)
+    else:
+        Base.metadata.create_all(bind=engine)
     _seed_default_data()
     _upgrade_sqlite_schema()
 

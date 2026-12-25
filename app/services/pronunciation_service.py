@@ -137,7 +137,6 @@ class PronunciationService:
             if not filename:
                 raise PermissionError("Recording does not belong to this user.")
             audio_url = audio_storage.private_audio_url(filename)
-        score = self._score_attempt(payload.duration_ms, bool(audio_url), exercise.difficulty)
         attempt = PronunciationPracticeAttempt(
             practice_session_id=practice_session.id,
             exercise_id=exercise.id,
@@ -147,9 +146,9 @@ class PronunciationService:
             is_favorite=payload.is_favorite,
             duration_ms=payload.duration_ms,
             notes=payload.notes,
-            scoring_status="scored",
-            score=score,
-            feedback=self._feedback_for_score(score, exercise.word),
+            scoring_status="not_scored",
+            score=None,
+            feedback=f"Practice of {exercise.word} was recorded. No acoustic assessment was performed.",
         )
         self.db.add(attempt)
 
@@ -260,6 +259,9 @@ class PronunciationService:
         *,
         user_id: int,
     ) -> PronunciationAudioUploadResponse:
+        from app.config.settings import get_settings
+        if not audio_storage.upload_storage_ready(get_settings().environment):
+            raise HTTPException(status_code=503, detail="Private audio storage is unavailable.")
         content_type = payload.content_type.split(";")[0].strip().lower()
         extension = ALLOWED_AUDIO_TYPES.get(content_type)
         if extension is None:
@@ -334,9 +336,10 @@ class PronunciationService:
 
         active_session = sessions[0] if sessions else None
         completed_sessions = sum(1 for row in sessions if row.status == "completed")
-        scoring_status = "ready"
+        scoring_status = "unavailable"
         if attempts_count > 0:
-            scoring_status = "scored" if scored_attempts_count == attempts_count else "partial"
+            scoring_status = ("scored" if scored_attempts_count == attempts_count else
+                              "partial" if scored_attempts_count else "not_scored")
         return PronunciationProgressResponse(
             session_id=session_id,
             user_id=user_id,
@@ -346,7 +349,7 @@ class PronunciationService:
             attempts_count=attempts_count,
             completed_sessions=completed_sessions,
             last_practiced_at=last_practiced_at,
-            scoring_ready=True,
+            scoring_ready=False,
             scoring_status=scoring_status,
         )
 

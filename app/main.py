@@ -9,11 +9,13 @@ from app.config.settings import (
     get_settings,
     validate_production_cors_origins,
     validate_production_database_url,
+    validate_production_debug,
     validate_production_jwt_secret,
 )
 from app.ai.startup_validation import validate_openai_startup_configuration
 from app.database.session import close_db, init_db
 from app.middleware.admin_authorization import AdminAuthorizationMiddleware
+from app.middleware.request_observability import RequestObservabilityMiddleware
 from app.routes.admin_dashboard import router as admin_dashboard_router
 from app.routes.openai_diagnostic import router as openai_diagnostic_router
 from app.routes.practice_room_ws import router as practice_room_ws_router
@@ -27,6 +29,7 @@ from app.utils.logging import configure_logging
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     try:
+        validate_production_debug()
         validate_production_jwt_secret()
         validate_production_database_url()
         validate_production_cors_origins()
@@ -59,6 +62,7 @@ def create_application() -> FastAPI:
         allow_headers=["*"],
     )
     app.add_middleware(AdminAuthorizationMiddleware)
+    app.add_middleware(RequestObservabilityMiddleware)
 
     app.mount(
         "/static/admin",

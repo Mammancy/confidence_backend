@@ -1,16 +1,18 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.english_learning_pipeline import GrammarAnalysis
 from app.models.learning_analytics import LearningIssue
+from app.models.message import Message
 from app.schemas.learning_analytics import (
     LearningAnalyticsResponse,
     LearningIssueResponse,
+    GrammarActivityWeek,
     PracticeRecommendationResponse,
 )
 
@@ -90,15 +92,46 @@ class LearningAnalyticsService:
         grammar = self._responses(issues, "grammar")
         vocabulary = self._responses(issues, "vocabulary")
         sentence_structure = self._responses(issues, "sentence_structure")
+        now = datetime.now(timezone.utc)
+        def seen_within(issue: LearningIssue, days: int) -> bool:
+            seen = issue.last_seen_at
+            if seen.tzinfo is None:
+                seen = seen.replace(tzinfo=timezone.utc)
+            return seen >= now - timedelta(days=days)
         return LearningAnalyticsResponse(
             session_id=session_id,
             user_id=user_id,
             total_issues=len(issues),
+            recent_issue_types_7d=sum(seen_within(issue, 7) for issue in issues),
+            recent_issue_types_30d=sum(seen_within(issue, 30) for issue in issues),
+            weekly_grammar_activity=self._weekly_grammar_activity(user_id, now) if user_id is not None else [],
             recurring_grammar_mistakes=grammar,
             vocabulary_weaknesses=vocabulary,
             sentence_structure_issues=sentence_structure,
             recommendations=self._recommendations(grammar, vocabulary, sentence_structure),
         )
+
+    def _weekly_grammar_activity(self, user_id: int, now: datetime) -> list[GrammarActivityWeek]:
+        today = now.date()
+        start = today - timedelta(days=27)
+        buckets = [GrammarActivityWeek(start_date=(start + timedelta(days=7 * i)).isoformat(),
+                                       analyzed_messages=0, messages_with_issues=0) for i in range(4)]
+        rows = self.db.execute(select(Message.created_at, Message.metadata_json).where(
+            Message.user_id == user_id, Message.role == "user",
+            Message.created_at >= datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc)
+        ).order_by(Message.id.desc()).limit(10000))
+        for created, metadata in rows:
+            if not isinstance(metadata, dict) or "grammar_mistakes_detected" not in metadata:
+                continue
+            if created.tzinfo is not None:
+                created = created.astimezone(timezone.utc)
+            days = (created.date() - start).days
+            if 0 <= days < 28:
+                bucket = buckets[days // 7]
+                bucket.analyzed_messages += 1
+                if metadata["grammar_mistakes_detected"]:
+                    bucket.messages_with_issues += 1
+        return buckets
 
     def _upsert_issue(
         self,

@@ -15,5 +15,5 @@ class HealthService:
             service=settings.app_name,
             environment=settings.environment,
             version=settings.app_version,
-            email=EmailService().health_check(),
+            email=None if settings.environment.strip().lower() in {"production", "prod"} else EmailService().health_check(),
         )

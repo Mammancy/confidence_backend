@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+﻿from fastapi import APIRouter
 
 from app.routes.access import router as access_router
 from app.routes.achievements import router as achievements_router
@@ -16,6 +16,7 @@ from app.routes.conversation_rewind import router as conversation_rewind_router
 from app.routes.fluency_dashboard import router as fluency_dashboard_router
 from app.routes.health import router as health_router
 from app.routes.learning_analytics import router as learning_analytics_router
+from app.routes.learning_journey import router as learning_journey_router
 from app.routes.language_bridge import router as language_bridge_router
 from app.routes.leaderboard import router as leaderboard_router
 from app.routes.lessons import router as lessons_router
@@ -63,6 +64,7 @@ api_router.include_router(speaking_challenge_router)
 api_router.include_router(speaking_evaluation_router)
 api_router.include_router(speaking_partner_router)
 api_router.include_router(learning_analytics_router)
+api_router.include_router(learning_journey_router)
 api_router.include_router(language_bridge_router)
 api_router.include_router(leaderboard_router)
 api_router.include_router(lessons_router)

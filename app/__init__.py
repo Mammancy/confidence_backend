@@ -1,3 +1,3 @@
-"""CHAZY backend application package."""
+﻿"""CHAZY backend application package."""
 
 

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class LearningIssueResponse(BaseModel):
@@ -23,10 +23,19 @@ class PracticeRecommendationResponse(BaseModel):
     priority: int
 
 
+class GrammarActivityWeek(BaseModel):
+    start_date: str
+    analyzed_messages: int
+    messages_with_issues: int
+
+
 class LearningAnalyticsResponse(BaseModel):
     session_id: str
     user_id: int | None
     total_issues: int
+    recent_issue_types_7d: int = 0
+    recent_issue_types_30d: int = 0
+    weekly_grammar_activity: list[GrammarActivityWeek] = Field(default_factory=list)
     recurring_grammar_mistakes: list[LearningIssueResponse]
     vocabulary_weaknesses: list[LearningIssueResponse]
     sentence_structure_issues: list[LearningIssueResponse]

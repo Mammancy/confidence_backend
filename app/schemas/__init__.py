@@ -1,4 +1,4 @@
-"""Pydantic schema package."""
+﻿"""Pydantic schema package."""
 
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.schemas.conversation import ConversationCreate, ConversationRead, ConversationUpdate

@@ -1,4 +1,5 @@
 """Private event rehearsal using existing scenario records and ownership checks."""
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
@@ -22,6 +23,19 @@ class EventCreate(BaseModel):
     title: str = Field(min_length=2, max_length=120)
     goal: str = Field(min_length=2, max_length=500)
     scenario_key: str = Field(max_length=80)
+    scheduled_at: datetime | None = None
+
+
+class EventSchedule(BaseModel):
+    scheduled_at: datetime | None = None
+
+
+def schedule_value(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise HTTPException(422, "Include a time zone for the event.")
+    return value.astimezone(timezone.utc).isoformat()
 
 
 class EventReflection(BaseModel):
@@ -47,10 +61,13 @@ def event_view(db: Session, event: ConversationScenarioSession) -> dict:
     service = ConversationScenarioService(db)
     template = service._template(event.scenario_key)
     prompt = template.starter_prompt if event.current_step == 0 else service._next_prompt(template, event)
+    if event.current_step == 0 and details.get("goal"):
+        prompt = f"{prompt} Your goal: {details['goal'][:160]}"
     return {
         "next_prompt": prompt if event.status == "active" else "",
         "event_id": event.id, "title": details.get("title", ""), "goal": details.get("goal", ""),
         "reflection": details.get("reflection", ""), "scenario_key": event.scenario_key,
+        "scheduled_at": details.get("scheduled_at"),
         "status": event.status, "current_step": event.current_step, "target_steps": event.target_steps,
         "created_at": event.created_at, "turns": [
             {"message": t.user_text, "reply": t.assistant_text, "feedback": t.feedback} for t in turns
@@ -67,7 +84,8 @@ def create_event(payload: EventCreate, current_user: User = Depends(get_current_
     result = ConversationScenarioService(db).start_session(
         ScenarioSessionCreate(session_id=authenticated_session_id(current_user), user_id=current_user.id,
                               scenario_key=payload.scenario_key),
-        extra_context={"tomorrow": {"title": title, "goal": goal, "reflection": ""}},
+        extra_context={"tomorrow": {"title": title, "goal": goal, "reflection": "",
+                                    "scheduled_at": schedule_value(payload.scheduled_at)}},
     )
     return event_view(db, owned_event(db, result.scenario_session_id, current_user.id))
 
@@ -80,7 +98,20 @@ def list_events(current_user: User = Depends(get_current_user), db: Session = De
     ).order_by(ConversationScenarioSession.id.desc()).limit(50)
     events = db.scalars(query).all()
     return {"events": [{"event_id": event.id, "title": event.scenario_context["tomorrow"]["title"],
-                        "status": event.status} for event in events if (event.scenario_context or {}).get("tomorrow")]}
+                        "status": event.status, "scheduled_at": event.scenario_context["tomorrow"].get("scheduled_at")}
+                       for event in events if (event.scenario_context or {}).get("tomorrow")]}
+
+
+@router.patch("/events/{event_id}/schedule")
+def update_schedule(event_id: int, payload: EventSchedule, current_user: User = Depends(get_current_user),
+                    db: Session = Depends(get_db)) -> dict:
+    event = owned_event(db, event_id, current_user.id)
+    context = dict(event.scenario_context or {})
+    context["tomorrow"] = {**context["tomorrow"], "scheduled_at": schedule_value(payload.scheduled_at)}
+    event.scenario_context = context
+    db.commit()
+    db.refresh(event)
+    return event_view(db, event)
 
 
 @router.get("/events/{event_id}")

@@ -1,4 +1,4 @@
-"""ORM models package."""
+﻿"""ORM models package."""
 
 from app.models.achievement import AchievementAward
 from app.models.admin_audit_log import AdminAuditLog
@@ -11,6 +11,7 @@ from app.models.community_safety import CommunityBlock, CommunityReport
 from app.models.conversation import Conversation
 from app.models.conversation_scenario import ConversationScenarioSession, ConversationScenarioTurn
 from app.models.learning_analytics import LearningIssue
+from app.models.learning_journey import ChatRevision, CommunityPost, SupportTicket
 from app.models.lesson_progress import LessonProgress
 from app.models.memory import Memory
 from app.models.memory_summary import MemorySummary

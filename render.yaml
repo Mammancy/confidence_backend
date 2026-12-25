@@ -1,23 +1,47 @@
-services:
+﻿services:
   - type: web
-    name: confidence-colab-demo
+    name: chazy-backend
     runtime: python
     plan: free
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn staging_main:app --host 0.0.0.0 --port $PORT --workers 1
-    healthCheckPath: /api/v1/health
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --no-access-log
+    healthCheckPath: /api/v1/health/ready
     envVars:
+      - key: APP_NAME
+        value: Chazy
+      - key: APP_VERSION
+        value: 0.1.0
       - key: ENVIRONMENT
-        value: development
+        value: production
       - key: DEBUG
-        value: "false"
+        value: false
+      - key: LOG_LEVEL
+        value: INFO
+      - key: API_V1_PREFIX
+        value: /api/v1
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        sync: false
+      - key: AI_PROVIDER
+        value: openai
+      - key: OPENAI_MODEL
+        value: gpt-4.1-mini
+      - key: OPENROUTER_MODEL
+        value: openai/gpt-4.1-mini
       - key: COLAB_RELAY_ENABLED
-        value: "true"
-      - key: COLAB_RELAY_TOKEN
-        sync: false
-      - key: STAGING_ACCESS_KEY
-        sync: false
+        value: false
+      - key: AI_APP_NAME
+        value: Chazy
       - key: OPENAI_TIMEOUT_SECONDS
-        value: "90"
+        value: 30
       - key: OPENAI_MAX_RETRIES
-        value: "0"
+        value: 2
+      - key: OPENAI_RETRY_BASE_DELAY_SECONDS
+        value: 0.5
+      - key: CORS_ORIGINS
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false

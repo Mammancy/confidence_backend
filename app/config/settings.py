@@ -1,4 +1,4 @@
-import os
+﻿import os
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -41,7 +41,20 @@ def _first_configured_env(*names: str) -> str | None:
     return None
 
 
+def _selected_ai_provider() -> str | None:
+    provider = (_first_configured_env("AI_PROVIDER") or "").lower()
+    if not provider:
+        return None  # Preserve existing AI_* and provider-alias configurations.
+    if provider not in {"openai", "openrouter"}:
+        raise ValueError("AI_PROVIDER must be openai or openrouter.")
+    return provider
+
+
 def _configured_ai_api_key() -> str | None:
+    provider = _selected_ai_provider()
+    if provider:
+        # Never send another provider's key to the selected endpoint.
+        return _first_configured_env("OPENAI_API_KEY" if provider == "openai" else "OPENROUTER_API_KEY")
     # AI_API_KEY is the provider-neutral choice; provider-specific aliases ease migration.
     return _first_configured_env(
         "AI_API_KEY",
@@ -52,6 +65,9 @@ def _configured_ai_api_key() -> str | None:
 
 
 def _configured_ai_base_url() -> str | None:
+    provider = _selected_ai_provider()
+    if provider:
+        return "https://api.openai.com/v1" if provider == "openai" else "https://openrouter.ai/api/v1"
     explicit_url = _first_configured_env("AI_BASE_URL", "GROQ_BASE_URL", "OPENROUTER_BASE_URL")
     if explicit_url:
         return explicit_url.rstrip("/")
@@ -63,6 +79,11 @@ def _configured_ai_base_url() -> str | None:
 
 
 def _configured_ai_model() -> str:
+    provider = _selected_ai_provider()
+    if provider == "openai":
+        return _first_configured_env("OPENAI_MODEL") or "gpt-4.1-mini"
+    if provider == "openrouter":
+        return _first_configured_env("OPENROUTER_MODEL") or "openai/gpt-4.1-mini"
     model = _first_configured_env("AI_MODEL", "GROQ_MODEL", "OPENROUTER_MODEL")
     if model:
         return model
@@ -177,6 +198,12 @@ def validate_production_jwt_secret(settings: Settings | None = None) -> None:
             + "; ".join(dict.fromkeys(weak_reasons))
             + ". Set JWT_SECRET_KEY to a unique high-entropy secret."
         )
+
+
+def validate_production_debug(settings: Settings | None = None) -> None:
+    active_settings = settings or get_settings()
+    if active_settings.environment.strip().lower() in {"production", "prod"} and active_settings.debug:
+        raise RuntimeError("DEBUG must be false in production.")
 
 
 def validate_production_database_url(settings: Settings | None = None) -> None:

@@ -1,9 +1,0 @@
-.env
-.env.*
-*.db
-*.db-*
-*.pem
-*.key
-__pycache__/
-*.pyc
-.venv/

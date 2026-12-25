@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 import logging
@@ -29,6 +29,8 @@ TEST_MESSAGE = "Hello from CHAZY"
 async def test_openai(admin: User = Depends(get_admin_user), db: Session = Depends(get_db)) -> JSONResponse:
     """Diagnostic request to the configured OpenAI-compatible AI provider."""
     settings = get_settings()
+    if getattr(settings, "colab_relay_enabled", False):
+        return await _test_colab_relay(admin, db, settings)
     api_key = (settings.openai_api_key or "").strip()
     model = (settings.openai_model or "").strip() or "gpt-4.1-mini"
 
@@ -152,6 +154,41 @@ async def test_openai(admin: User = Depends(get_admin_user), db: Session = Depen
                 await client.close()
             except Exception as close_error:
                 logger.warning("AI diagnostic client cleanup failed error_class=%s", close_error.__class__.__name__)
+
+
+async def _test_colab_relay(admin: User, db: Session, settings) -> JSONResponse:
+    """Exercise the same relay, validation and quota path used by chat."""
+    from app.ai.english_learning_pipeline import EnglishLearningPipeline
+    from app.ai.openai_service import OpenAIService
+    from app.services.colab_relay import MODEL_ID
+
+    started_at = time.perf_counter()
+    service = OpenAIService()
+    try:
+        result = await service.generate_learning_response(
+            system_prompt='You are an English coach. Return JSON with string fields '
+                          'correction, explanation, reply, suggested_topic, vocabulary, confidence_tip.',
+            grammar_analysis=EnglishLearningPipeline().analyze(TEST_MESSAGE),
+            coaching_context={},
+            usage_tracker=AIUsageTracker(db, admin.id),
+        )
+        return JSONResponse(status_code=503 if result.fallback_used else 200, content={
+            "ok": not result.fallback_used,
+            "message": TEST_MESSAGE,
+            "api": "colab_relay",
+            "model": result.model,
+            "configured_model": MODEL_ID,
+            "response_source": result.source,
+            "fallback_used": result.fallback_used,
+            "duration_ms": int((time.perf_counter() - started_at) * 1000),
+            "output_text": None if result.fallback_used else result.text,
+            "usage": result.usage,
+            "error": {"type": result.error_type or "relay_unavailable",
+                      "message": "The Colab worker could not complete the diagnostic."}
+                     if result.fallback_used else None,
+        })
+    finally:
+        await service.close()
 
 
 def _openai_error_response(

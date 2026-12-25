@@ -48,8 +48,8 @@ class ResponseLengthPreferenceUpdate(BaseModel):
 
 class ProfileUpdateRequest(BaseModel):
     full_name: str | None = Field(default=None, min_length=2, max_length=255)
-    bio: str | None = Field(default=None, min_length=10, max_length=1000)
-    learning_goal: str | None = Field(default=None, min_length=10, max_length=1000)
+    bio: str | None = Field(default=None, max_length=1000)
+    learning_goal: str | None = Field(default=None, max_length=1000)
     response_length_preference: ResponseLengthPreference | None = None
 
 
